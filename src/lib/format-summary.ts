@@ -65,10 +65,10 @@ function formatSummaryTsv(summary: FeedbackSummary): string {
 
     return [
       item.id === null || item.actionable === false ? "" : String(item.id),
-      item.timestamp,
+      escapeTsv(item.timestamp),
       item.status,
-      item.author,
-      item.location,
+      escapeTsv(item.author),
+      escapeTsv(item.location),
       escapeTsv(body),
       responses,
     ].join("\t");

@@ -54,6 +54,27 @@ describe("nonactionable review bodies", () => {
   });
 });
 
+describe("tsv field encoding", () => {
+  it("keeps a filename with tabs and newlines in one location field", () => {
+    const item = {
+      id: 21,
+      timestamp: "2026-01-01",
+      status: "pending" as const,
+      author: "alex",
+      location: "docs/first\tsecond\nthird.md:4",
+      body: "Fix the label",
+      responses: [],
+    };
+
+    expect(
+      formatSummary({ ...summary, items: [item] }, { porcelain: true }).split("\n"),
+    ).toStrictEqual([
+      "ID\tTIMESTAMP\tSTATUS\tAUTHOR\tLOCATION\tBODY\tRESPONSES",
+      "21\t2026-01-01\tpending\talex\tdocs/first\\tsecond\\nthird.md:4\tFix the label\t",
+    ]);
+  });
+});
+
 describe("tsv response encoding", () => {
   it("escapes each complete response once and leaves only response boundaries unescaped", () => {
     expect(
