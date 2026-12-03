@@ -1,14 +1,12 @@
-import type { FeedbackBackend, FeedbackItemRef } from "./feedback-backend.js";
+import type { FeedbackBackend, FeedbackItemRef, ItemStatus } from "./feedback-backend.js";
 import { setStatus } from "./set-status.js";
-import type { ReactionContent } from "./types.js";
 
 export async function startItem(
   backend: FeedbackBackend,
   item: FeedbackItemRef,
-  viewerReactions: ReactionContent[],
-  needsReopen: boolean,
+  status: ItemStatus,
 ): Promise<void> {
-  if (needsReopen) {
+  if (status.viewerMayReopen) {
     const result = await backend.unresolve(item);
     if (!result.supported) {
       throw new Error(`Reopen skipped: ${result.reason}`);
@@ -18,5 +16,5 @@ export async function startItem(
     }
   }
 
-  await setStatus(backend, item, viewerReactions, "in-progress");
+  await setStatus(backend, item, status.viewerReactions, "in-progress");
 }

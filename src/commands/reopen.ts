@@ -29,8 +29,7 @@ export function registerReopenCommand(program: Command): void {
       }
       throw new Error(notDismissed(itemId));
     },
-    finish: (backend, item, status) =>
-      startItem(backend, item, status.viewerReactions, status.viewerMayReopen),
+    finish: startItem,
     done: (itemId) => `Reopened #${itemId}.`,
   });
 }

@@ -29,25 +29,25 @@ export function registerStartCommand(program: Command): void {
 
         verboseLog(`Detecting item type for #${itemId}...`);
         const item = await backend.detectItem(itemId);
-        const { doneStatus, viewerReactions, isResolved, viewerMayReopen } =
-          await backend.getItemStatus(item);
+        const status = await backend.getItemStatus(item);
 
-        if (doneStatus === "dismissed" && (await backend.readServiceFinding(item)) !== undefined) {
+        if (
+          status.doneStatus === "dismissed" &&
+          (await backend.readServiceFinding(item)) !== undefined
+        ) {
           throw new Error(
             `Error: Item #${item.id} is dismissed with the review service. Use 'reopen ${item.id} -m <why>' to reconsider it.`,
           );
         }
 
-        const needsReopen = viewerMayReopen;
-
         logFoundItem(item);
         verboseLog("");
-        if (needsReopen) {
+        if (status.viewerMayReopen) {
           verboseLog("Actions: reopen + eyes reaction (in-progress)");
         } else {
           verboseLog("Action: add eyes reaction (in-progress)");
         }
-        if (item.type === "thread" && isResolved && !viewerMayReopen) {
+        if (item.type === "thread" && status.isResolved && !status.viewerMayReopen) {
           console.error(
             "Note: reopen skipped - conversation resolution belongs to another user and was preserved.",
           );
@@ -58,10 +58,10 @@ export function registerStartCommand(program: Command): void {
           return;
         }
 
-        if (needsReopen) {
+        if (status.viewerMayReopen) {
           verboseLog("Reopening...");
         }
-        await startItem(backend, item, viewerReactions, needsReopen);
+        await startItem(backend, item, status);
         verboseLog(`${SUCCESS} Marked #${itemId} as in-progress.`);
       } catch (error) {
         exitWithMessage(error instanceof Error ? error.message : String(error));

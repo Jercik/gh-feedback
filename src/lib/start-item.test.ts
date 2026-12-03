@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { FeedbackBackend, FeedbackItemRef } from "./feedback-backend.js";
+import type { FeedbackBackend, FeedbackItemRef, ItemStatus } from "./feedback-backend.js";
 import { startItem } from "./start-item.js";
 
 const item: FeedbackItemRef = {
@@ -9,6 +9,13 @@ const item: FeedbackItemRef = {
   prNumber: 2,
   path: "src/a.ts",
   line: 3,
+};
+
+const resolvedByViewer: ItemStatus = {
+  viewerReactions: ["+1"],
+  viewerMayReopen: true,
+  isResolved: true,
+  doneStatus: "agreed",
 };
 
 function backendWithUnresolve(result: FeedbackBackend["unresolve"]): FeedbackBackend {
@@ -25,7 +32,7 @@ describe("startItem", () => {
       Promise.resolve({ supported: false, reason: "upgrade fgj" }),
     );
 
-    await expect(startItem(backend, item, ["+1"], true)).rejects.toThrow(
+    await expect(startItem(backend, item, resolvedByViewer)).rejects.toThrow(
       "Reopen skipped: upgrade fgj",
     );
     expect(backend.removeReactions).not.toHaveBeenCalled();
@@ -41,7 +48,7 @@ describe("startItem", () => {
       }),
     );
 
-    await expect(startItem(backend, item, ["+1"], true)).rejects.toThrow(
+    await expect(startItem(backend, item, resolvedByViewer)).rejects.toThrow(
       "Reopen failed: conversation reopen did not apply",
     );
     expect(backend.removeReactions).not.toHaveBeenCalled();
@@ -65,14 +72,14 @@ describe("startItem", () => {
       }),
     } as unknown as FeedbackBackend;
 
-    await startItem(backend, item, ["+1"], true);
+    await startItem(backend, item, resolvedByViewer);
     expect(events).toStrictEqual(["unresolve", "add:eyes", "remove"]);
   });
 
   it("preserves reactions when reopening throws", async () => {
     const backend = backendWithUnresolve(() => Promise.reject(new Error("network failed")));
 
-    await expect(startItem(backend, item, ["+1"], true)).rejects.toThrow("network failed");
+    await expect(startItem(backend, item, resolvedByViewer)).rejects.toThrow("network failed");
     expect(backend.removeReactions).not.toHaveBeenCalled();
     expect(backend.addReaction).not.toHaveBeenCalled();
   });
@@ -80,7 +87,12 @@ describe("startItem", () => {
   it("swaps reactions without reopening an open item", async () => {
     const backend = backendWithUnresolve(() => Promise.resolve({ supported: true, applied: true }));
 
-    await startItem(backend, item, ["confused", "eyes", "heart"], false);
+    await startItem(backend, item, {
+      viewerReactions: ["confused", "eyes", "heart"],
+      viewerMayReopen: false,
+      isResolved: false,
+      doneStatus: undefined,
+    });
     expect(backend.unresolve).not.toHaveBeenCalled();
     expect(backend.removeReactions).toHaveBeenCalledWith(item, ["confused"]);
     expect(backend.addReaction).toHaveBeenCalledWith(item, "eyes");
