@@ -331,8 +331,9 @@ pr-feedback summary | awk -F'\t' '$3 == "pending" && $1 != "" {print $1}'
 # Filter items in a specific file
 pr-feedback summary | awk -F'\t' '$5 ~ /src\/auth/'
 
-# JSON output with jq (redirect stderr to suppress progress message)
-pr-feedback summary --json 2>/dev/null | jq '.items[0]'
+# Read the first item; return a failed summary's exit status even if jq succeeds
+set -o pipefail
+pr-feedback summary --json | jq '.items[0]'
 ```
 
 ## Agent Rule

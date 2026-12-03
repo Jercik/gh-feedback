@@ -59,7 +59,7 @@ Unix pipeline examples:
   $ pr-feedback summary | awk -F'\t' '$3 == "pending"'  # Filter by status
   $ pr-feedback summary | awk -F'\t' '$1 ~ /^123456$/'  # Filter by ID (use ~ not ==)
   $ pr-feedback summary | tail -n +2 | sort -t$'\t' -k3  # Sort by status
-  $ pr-feedback summary --json 2>/dev/null | jq '.items[0]'  # JSON with jq
+  $ pr-feedback summary --json | jq '.items[0]'  # JSON with jq
 `,
 );
 
