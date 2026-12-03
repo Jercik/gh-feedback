@@ -73,6 +73,25 @@ describe("tsv field encoding", () => {
       "21\t2026-01-01\tpending\talex\tdocs/first\\tsecond\\nthird.md:4\tFix the label\t",
     ]);
   });
+
+  it("keeps a timestamp and author with tabs and newlines in their own fields", () => {
+    const item = {
+      id: 22,
+      timestamp: "2026-01-01\n10:00",
+      status: "pending" as const,
+      author: "al\tex",
+      location: "",
+      body: "Fix the label",
+      responses: [],
+    };
+
+    expect(
+      formatSummary({ ...summary, items: [item] }, { porcelain: true }).split("\n"),
+    ).toStrictEqual([
+      "ID\tTIMESTAMP\tSTATUS\tAUTHOR\tLOCATION\tBODY\tRESPONSES",
+      "22\t2026-01-01\\n10:00\tpending\tal\\tex\t\tFix the label\t",
+    ]);
+  });
 });
 
 describe("tsv response encoding", () => {
