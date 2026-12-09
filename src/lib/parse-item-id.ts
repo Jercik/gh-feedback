@@ -1,9 +1,6 @@
 import { exitWithMessage } from "./git-helpers.js";
+import { parsePositiveSafeInteger } from "./parse-positive-safe-integer.js";
 
 export function parseItemId(value: string): number {
-  const id = Number(value);
-  if (!/^[1-9]\d*$/u.test(value) || !Number.isSafeInteger(id)) {
-    exitWithMessage(`Error: Invalid ID "${value}".`);
-  }
-  return id;
+  return parsePositiveSafeInteger(value) ?? exitWithMessage(`Error: Invalid ID "${value}".`);
 }

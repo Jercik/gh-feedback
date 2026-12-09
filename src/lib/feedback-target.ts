@@ -1,6 +1,7 @@
 import { Option } from "@commander-js/extra-typings";
 import { selectCurrentBranchPull } from "./forgejo-environment.js";
 import { verifyPrerequisites } from "./feedback-environment.js";
+import { parsePositiveSafeInteger } from "./parse-positive-safe-integer.js";
 
 export interface FeedbackTarget {
   slug: string;
@@ -33,10 +34,10 @@ export function parseTargetOptions(options: TargetOptions): ParsedTarget {
   }
   let prNumber: number | undefined;
   if (options.pr !== undefined) {
-    if (!/^[1-9]\d*$/u.test(options.pr) || !Number.isSafeInteger(Number(options.pr))) {
+    prNumber = parsePositiveSafeInteger(options.pr);
+    if (prNumber === undefined) {
       throw new Error("--pr must be a positive safe integer");
     }
-    prNumber = Number(options.pr);
   }
   if (options.repo === undefined) {
     return { kind: "checkout", prNumber };
