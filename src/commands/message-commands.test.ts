@@ -198,3 +198,20 @@ describe("message commands whose status reaction fails", () => {
     );
   });
 });
+
+describe("an item ID that is not a positive decimal integer", () => {
+  it.each([
+    ["401.9", 'Error: Invalid ID "401.9".'],
+    ["0x191", 'Error: Invalid ID "0x191".'],
+    ["4.01e2", 'Error: Invalid ID "4.01e2".'],
+    [" 401", 'Error: Invalid ID " 401".'],
+    ["Infinity", 'Error: Invalid ID "Infinity".'],
+    ["9007199254740993", 'Error: Invalid ID "9007199254740993".'],
+  ])("ack %j is rejected and changes nothing", (id, error) => {
+    const result = run(["ack", id]);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(error);
+    expect(result.mutations).toStrictEqual([]);
+  });
+});

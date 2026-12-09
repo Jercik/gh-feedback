@@ -1,8 +1,8 @@
 import { exitWithMessage } from "./git-helpers.js";
 
 export function parseItemId(value: string): number {
-  const id = Math.trunc(Number(value));
-  if (Number.isNaN(id) || id <= 0) {
+  const id = Number(value);
+  if (!/^[1-9]\d*$/u.test(value) || !Number.isSafeInteger(id)) {
     exitWithMessage(`Error: Invalid ID "${value}".`);
   }
   return id;
