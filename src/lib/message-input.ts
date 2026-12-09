@@ -24,10 +24,9 @@ async function readMessageFromFile(filePath: string): Promise<string> {
 }
 
 async function readMessageFromStdin(prompt: string): Promise<string> {
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stderr,
-  });
+  // Terminal mode would switch a terminal to raw mode, where Ctrl+C ends the message instead of
+  // interrupting the command, and would parse piped bytes as key presses.
+  const rl = readline.createInterface({ input: process.stdin, terminal: false });
 
   const isCI = Boolean(process.env.CI);
   if (process.stdin.isTTY && !isCI) {
