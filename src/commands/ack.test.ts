@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
 let checkout: string;
@@ -69,5 +69,16 @@ describe("ack completion output", () => {
     expect(result.stderr).toContain(
       "Note: conversation resolution skipped - installed fgj does not support conversation resolution; install the j4k build v0.5.0-j4k.4 or newer",
     );
+  });
+
+  it("finds the current branch's pull request when a tag has the branch's name", () => {
+    execFileSync("git", ["update-ref", "refs/tags/fixture", "HEAD"], { cwd: checkout });
+    onTestFinished(() => {
+      execFileSync("git", ["update-ref", "-d", "refs/tags/fixture"], { cwd: checkout });
+    });
+
+    const result = run("401");
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
   });
 });

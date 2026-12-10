@@ -11,8 +11,10 @@ import { ForgejoPull } from "./forgejo-schemas.js";
 import { selectForgejoPull } from "./select-forgejo-pull.js";
 import type { PullSelection } from "./select-forgejo-pull.js";
 
+// Short ref names (--abbrev-ref, symbolic-ref --short) become heads/<name> when a tag shares the
+// branch's name, so the full name is shortened here. A detached HEAD stays HEAD.
 function getCurrentBranch(): string {
-  return git("rev-parse", "--abbrev-ref", "HEAD");
+  return git("rev-parse", "--symbolic-full-name", "HEAD").replace(/^refs\/heads\//u, "");
 }
 
 /**
