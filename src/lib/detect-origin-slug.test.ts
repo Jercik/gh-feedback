@@ -30,33 +30,56 @@ describe("checkout detection with repoq", () => {
 
   it.each([
     {
-      provider: "forgejo",
-      apiHost: "forge.example.test",
-      host: "forge.example.test",
-      slug: "owner/repo",
-      owner: "owner",
-      repo: "repo",
+      message:
+        "Unsupported git origin: repoq detected forgejo at forge.example.test. Expected forgejo at code.j4k.dev.",
+      result: {
+        provider: "forgejo",
+        apiHost: "forge.example.test",
+        host: "forge.example.test",
+        slug: "owner/repo",
+        owner: "owner",
+        repo: "repo",
+      },
     },
     {
-      provider: "github",
-      apiHost: "api.github.com",
-      host: "github.com",
-      slug: "owner/repo",
-      owner: "owner",
-      repo: "repo",
+      message:
+        "Unsupported git origin: repoq detected github at api.github.com. Expected forgejo at code.j4k.dev.",
+      result: {
+        provider: "github",
+        apiHost: "api.github.com",
+        host: "github.com",
+        slug: "owner/repo",
+        owner: "owner",
+        repo: "repo",
+      },
     },
-    { provider: "unknown", apiHost: null, host: null, slug: null, owner: null, repo: null },
-  ])("rejects $provider on $apiHost even with an API override", (result) => {
-    vi.stubEnv("PR_FEEDBACK_FORGEJO_API_HOST", result.apiHost ?? "code.j4k.dev");
-    vi.stubEnv("FIXTURE_REPOQ_OUTPUT", JSON.stringify(result));
+    {
+      message: "Unsupported git origin: repoq detected unknown. Expected forgejo at code.j4k.dev.",
+      result: {
+        provider: "unknown",
+        apiHost: null,
+        host: null,
+        slug: null,
+        owner: null,
+        repo: null,
+      },
+    },
+  ])(
+    "rejects $result.provider on $result.apiHost even with an API override",
+    ({ message, result }) => {
+      vi.stubEnv("PR_FEEDBACK_FORGEJO_API_HOST", result.apiHost ?? "code.j4k.dev");
+      vi.stubEnv("FIXTURE_REPOQ_OUTPUT", JSON.stringify(result));
 
-    expect(detectOriginSlug).toThrow(/unsupported/iu);
-  });
+      expect(detectOriginSlug).toThrow(new Error(message));
+    },
+  );
 
   it("surfaces repoq's diagnostic when the command fails", () => {
     vi.stubEnv("FIXTURE_REPOQ_ERROR", "cannot read fixture configuration");
 
-    expect(detectOriginSlug).toThrow(/cannot read fixture configuration/u);
+    expect(detectOriginSlug).toThrow(
+      new Error("repoq forge --json failed:\ncannot read fixture configuration"),
+    );
   });
 
   it.each(["not JSON", '{"provider":"forgejo","apiHost":"code.j4k.dev"}'])(
@@ -77,9 +100,24 @@ describe("checkout detection with repoq", () => {
     },
   );
 
-  it("names the missing executable", () => {
+  it("says how to proceed when repoq is not installed", () => {
     vi.stubEnv("PATH", "/no-fixture-tools");
 
-    expect(detectOriginSlug).toThrow(/repoq/u);
+    expect(detectOriginSlug).toThrow(
+      new Error(
+        "Error: Required dependency 'repoq' not found.\nLooked for: repoq\nTo fix, either:\n  1. Install repoq (https://code.j4k.dev/j4k-oss/repoq)\n  2. Pass both --repo and --pr to skip checkout detection\n  3. Set PR_FEEDBACK_REPOQ_PATH=/path/to/repoq",
+      ),
+    );
+  });
+
+  it("runs the repoq executable named by PR_FEEDBACK_REPOQ_PATH", () => {
+    vi.stubEnv("PATH", "/no-fixture-tools");
+    vi.stubEnv(
+      "PR_FEEDBACK_REPOQ_PATH",
+      path.resolve(import.meta.dirname, "../commands/fixtures/bin/repoq"),
+    );
+    vi.stubEnv("FIXTURE_REPOQ_OUTPUT", JSON.stringify(supportedForge));
+
+    expect(detectOriginSlug()).toBe("example/tools.git-mirror");
   });
 });

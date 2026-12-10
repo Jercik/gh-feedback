@@ -1,8 +1,6 @@
 import { forgejoApiHost } from "./forgejo-api-host.js";
 import { ForgejoLogin } from "./forgejo-login.js";
-import { runFgj } from "./run-fgj.js";
-
-const FGJ_AUTH_USER_MINIMUM_BUILD = "v0.6.1-j4k.4";
+import { FGJ_MINIMUM_BUILD, runFgj } from "./run-fgj.js";
 
 function runFgjAuth(subcommand: "token" | "user"): string {
   const result = runFgj(["auth", subcommand, "--hostname", forgejoApiHost()]);
@@ -37,7 +35,7 @@ export function getForgejoViewer(): ForgejoLogin {
   const login = stdout.endsWith("\n") ? ForgejoLogin.safeParse(stdout.slice(0, -1)) : undefined;
   if (!login?.success) {
     throw new Error(
-      `Error: installed fgj does not print the stored login with 'fgj auth user'; install the j4k build ${FGJ_AUTH_USER_MINIMUM_BUILD} or newer`,
+      `Error: installed fgj does not print the stored login with 'fgj auth user'; install the j4k build ${FGJ_MINIMUM_BUILD} or newer`,
     );
   }
   cachedViewer = login.data;

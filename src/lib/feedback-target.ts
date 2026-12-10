@@ -2,6 +2,7 @@ import { Option } from "@commander-js/extra-typings";
 import { selectCurrentBranchPull } from "./forgejo-environment.js";
 import { verifyPrerequisites } from "./feedback-environment.js";
 import { parsePositiveSafeInteger } from "./parse-positive-safe-integer.js";
+import { isRepositorySlug } from "./repository-slug.js";
 
 export interface FeedbackTarget {
   slug: string;
@@ -29,7 +30,7 @@ export function prOption(): Option<"--pr <number>"> {
 }
 
 export function parseTargetOptions(options: TargetOptions): ParsedTarget {
-  if (options.repo !== undefined && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(options.repo)) {
+  if (options.repo !== undefined && !isRepositorySlug(options.repo)) {
     throw new Error("--repo must be owner/repo");
   }
   let prNumber: number | undefined;

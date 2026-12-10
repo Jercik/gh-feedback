@@ -29,6 +29,8 @@ describe("parseTargetOptions", () => {
     [{ repo: undefined, pr: "9007199254740993" }, "--pr must be a positive safe integer"],
     [{ repo: "owner", pr: "5" }, "--repo must be owner/repo"],
     [{ repo: "a/b/c", pr: "5" }, "--repo must be owner/repo"],
+    [{ repo: "../repo", pr: "5" }, "--repo must be owner/repo"],
+    [{ repo: "owner/..", pr: "5" }, "--repo must be owner/repo"],
   ])("rejects %j", (options, message) => {
     expect(() => parseTargetOptions(options)).toThrow(message);
   });

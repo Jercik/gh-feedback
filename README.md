@@ -86,6 +86,7 @@ To use a specific binary (or one not in `PATH`), set:
 ```bash
 export PR_FEEDBACK_GIT_PATH=/path/to/git
 export PR_FEEDBACK_FGJ_PATH=/path/to/fgj
+export PR_FEEDBACK_REPOQ_PATH=/path/to/repoq
 ```
 
 `PR_FEEDBACK_GIT_PATH` selects the Git executable for both `pr-feedback` and its call to `repoq forge --json`.

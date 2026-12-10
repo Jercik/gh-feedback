@@ -249,16 +249,10 @@ After processing feedback items, check whether the changes you made affect what 
 
 **Review the PR metadata:**
 
-Detect the forge from the checkout:
+Bind metadata operations to a complete snapshot of the PR you are processing. Add the `--repo <owner/repo>` and `--pr <number>` you pass to the other `pr-feedback` commands:
 
 ```bash
-npx --yes --@j4k-oss:registry=https://code.j4k.dev/api/packages/j4k-oss/npm/ --package=@j4k-oss/repoq@latest -- repoq forge --json
-```
-
-Stop unless the returned `provider` is `forgejo` and `apiHost` is `code.j4k.dev`. Set `slug` from that JSON document. Run `pr-feedback summary --json` and set `prNumber` from its `prNumber` field. Bind metadata operations to a complete snapshot of that PR:
-
-```bash
-pr-feedback snapshot --repo "$slug" --pr "$prNumber"
+pr-feedback snapshot
 ```
 
 Stop without editing metadata unless the snapshot exits 0. From the successful snapshot JSON, set `apiHost` from `host`, `slug` from `slug`, and `prNumber` from `pull.number`. Use this exact snapshot identity for every metadata read and edit below: `PR_FEEDBACK_FORGEJO_API_HOST` can select an effective API host different from the origin’s canonical host.
