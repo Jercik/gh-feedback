@@ -156,7 +156,7 @@ export function registerDispositionCommand(program: Command, verb: DispositionVe
     .option("-m, --message <text>", "Reply message explaining why; recorded as the rationale")
     .option("-f, --body-file <path>", "Read message from file (use - for stdin)")
     .option("-n, --dry-run", "Preview without executing")
-    .option("-i, --interactive", "Type the message on stdin (Ctrl+D to finish)")
+    .option("-i, --interactive", "Type the message on stdin (press Enter, then Ctrl+D to finish)")
     .addOption(repoOption())
     .addOption(prOption())
     .action(async (itemId, options) => {

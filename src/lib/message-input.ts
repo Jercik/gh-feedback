@@ -6,6 +6,7 @@
 
 import * as fs from "node:fs/promises";
 import * as readline from "node:readline/promises";
+import { exitInterrupted } from "./exit-interrupted.js";
 import { exitWithMessage } from "./git-helpers.js";
 
 async function readMessageFromFile(filePath: string): Promise<string> {
@@ -24,13 +25,26 @@ async function readMessageFromFile(filePath: string): Promise<string> {
 }
 
 async function readMessageFromStdin(prompt: string): Promise<string> {
-  // Terminal mode would switch a terminal to raw mode, where Ctrl+C ends the message instead of
-  // interrupting the command, and would parse piped bytes as key presses.
-  const rl = readline.createInterface({ input: process.stdin, terminal: false });
+  // Line editing reads key presses and redraws the line, so it needs a terminal at both ends;
+  // piped bytes are not key presses and must reach the message unchanged.
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stderr,
+    // isTTY is undefined on a stream that is not a terminal, despite its type, and readline reads
+    // an undefined `terminal` as "whenever the output is a terminal".
+    // oxlint-disable-next-line typescript/no-unnecessary-type-conversion
+    terminal: Boolean(process.stdin.isTTY && process.stderr.isTTY),
+  });
+  // Raw mode turns Ctrl+C into a key press, which would otherwise end the message and post it.
+  // A re-raised signal is handled only after input already read can end the message, so exit here.
+  rl.on("SIGINT", () => {
+    rl.close();
+    exitInterrupted();
+  });
 
   const isCI = Boolean(process.env.CI);
   if (process.stdin.isTTY && !isCI) {
-    console.error(`Enter your ${prompt} (press Ctrl+D when done):`);
+    console.error(`Enter your ${prompt} (press Enter, then Ctrl+D when done):`);
     console.error("---");
   }
 

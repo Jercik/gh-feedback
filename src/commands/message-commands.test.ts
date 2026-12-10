@@ -200,6 +200,40 @@ describe("message commands whose status reaction fails", () => {
   });
 });
 
+describe("a message typed at a terminal", () => {
+  const terminalImports = [
+    `--import=${new URL("fixtures/message-commands-api.test.fixture.ts", import.meta.url).href}`,
+    `--import=${new URL("fixtures/terminal-stdin.test.fixture.ts", import.meta.url).href}`,
+  ].join(" ");
+
+  it("is edited with the arrow, Home, End and Delete keys before it is posted", () => {
+    const result = run(["reply", "401", "--interactive"], {
+      NODE_OPTIONS: terminalImports,
+      FIXTURE_TERMINAL_KEYS: "noed\u001B[D\u001B[Dt\u001B[H\u001B[3~N\u001B[F!\r\u0004",
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.mutations).toStrictEqual([
+      {
+        method: "POST",
+        route: "repos/owner/repo/issues/7/comments",
+        body: { body: "> Replying to comment #401\n\nNoted!" },
+      },
+    ]);
+  });
+
+  it("is discarded when Ctrl+C interrupts the command", () => {
+    const result = run(["agree", "401", "--interactive"], {
+      NODE_OPTIONS: terminalImports,
+      FIXTURE_TERMINAL_KEYS: "Noted\r\u0003",
+    });
+
+    expect(result.status).toBe(130);
+    expect(result.stderr).toContain("Interrupted");
+    expect(result.mutations).toStrictEqual([]);
+  });
+});
+
 describe("an item ID that is not a positive decimal integer", () => {
   it.each([
     ["401.9", 'Error: Invalid ID "401.9".'],

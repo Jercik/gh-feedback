@@ -29,26 +29,4 @@ describe("reading the message from stdin while stderr is a terminal", () => {
       "second \u001B[31mred\u001B[0m word\nthird line\n\u001B[Afourth line\nab\bc",
     );
   });
-
-  it("leaves a terminal stdin in cooked mode, where Ctrl+C interrupts the command", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    useTerminalStderr();
-    const terminal = Object.assign(new PassThrough(), {
-      isTTY: true,
-      enteredRawMode: false,
-      setRawMode(raw: boolean) {
-        if (raw) {
-          terminal.enteredRawMode = true;
-        }
-        return terminal;
-      },
-    });
-    useStdin(terminal);
-
-    const message = readMessage({ kind: "stdin" }, "reply");
-    terminal.end("Fixed in abc123\n");
-
-    await expect(message).resolves.toBe("Fixed in abc123");
-    expect(terminal.enteredRawMode).toBe(false);
-  });
 });

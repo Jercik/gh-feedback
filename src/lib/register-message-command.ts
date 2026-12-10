@@ -83,7 +83,7 @@ export function registerMessageCommand(program: Command, command: MessageCommand
     .option("-m, --message <text>", command.messageHelp)
     .option("-f, --body-file <path>", "Read message from file (use - for stdin)")
     .option("-n, --dry-run", "Preview without executing")
-    .option("-i, --interactive", "Type the message on stdin (Ctrl+D to finish)")
+    .option("-i, --interactive", "Type the message on stdin (press Enter, then Ctrl+D to finish)")
     .addOption(repoOption())
     .addOption(prOption())
     .action(async (itemId, options) => {

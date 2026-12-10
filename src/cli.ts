@@ -5,6 +5,7 @@ import { registerSnapshotCommand } from "./commands/snapshot.js";
  */
 
 import { createProgram } from "./lib/create-program.js";
+import { exitInterrupted } from "./lib/exit-interrupted.js";
 import { exitWithMessage } from "./lib/git-helpers.js";
 import { prOption, repoOption } from "./lib/feedback-target.js";
 import { resolveBackend } from "./lib/resolve-backend.js";
@@ -26,10 +27,7 @@ import { verboseLog } from "./lib/verbose-mode.js";
 // Signal Handlers
 // =============================================================================
 
-process.on("SIGINT", () => {
-  console.error("\nInterrupted");
-  process.exit(130); // 128 + 2 (SIGINT)
-});
+process.on("SIGINT", exitInterrupted);
 
 // =============================================================================
 // CLI Setup
