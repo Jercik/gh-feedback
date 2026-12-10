@@ -178,9 +178,6 @@ importers:
       '@commander-js/extra-typings':
         specifier: ^15.1.0
         version: 15.1.0(commander@15.1.0)
-      '@j4k-oss/repoq':
-        specifier: 1.4.43
-        version: 1.4.43
       commander:
         specifier: ^15.1.0
         version: 15.1.0
@@ -291,10 +288,6 @@ packages:
     hasBin: true
     peerDependencies:
       fta-cli: ^3.0.0
-
-  '@j4k-oss/repoq@1.4.43':
-    resolution: {integrity: sha512-hFjpwGPLILv0BeDMvjHGcTclmKUzIFkqkIrl3G+74LYXAyixiFtWyDv/c2znbEG9LB2M2gMNERTr2f1ZeNMsRA==, tarball: https://code.j4k.dev/api/packages/j4k-oss/npm/%40j4k-oss%2Frepoq/-/1.4.43/repoq-1.4.43.tgz}
-    hasBin: true
 
   '@j4k/oxlint-config@3.0.2':
     resolution: {integrity: sha512-WuYXxiq04wZshoWPHJ4VWhIuE0D9gL5lIRIH2XSArfKLP2oNqk1YdBtKWoS2fl1p12G+UW87NBuJtKMomaAsGg==, tarball: https://code.j4k.dev/api/packages/j4k/npm/%40j4k%2Foxlint-config/-/3.0.2/oxlint-config-3.0.2.tgz}
@@ -1560,12 +1553,6 @@ snapshots:
       '@commander-js/extra-typings': 15.1.0(commander@15.1.0)
       commander: 15.1.0
       fta-cli: 3.1.0
-
-  '@j4k-oss/repoq@1.4.43':
-    dependencies:
-      '@commander-js/extra-typings': 15.1.0(commander@15.1.0)
-      commander: 15.1.0
-      zod: 4.6.7
 
   '@j4k/oxlint-config@3.0.2(oxlint-tsgolint@7.0.2008)(oxlint@1.95.0(oxlint-tsgolint@7.0.2008))':
     dependencies:

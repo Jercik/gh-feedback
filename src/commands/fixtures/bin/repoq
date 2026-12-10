@@ -1,0 +1,15 @@
+#!/bin/sh
+if [ "$#" != 2 ] || [ "$1" != forge ] || [ "$2" != --json ]; then
+  printf '%s\n' 'expected: repoq forge --json' >&2
+  exit 2
+fi
+if [ -n "${PR_FEEDBACK_GIT_PATH:-}" ] && [ "${REPOQ_GIT_PATH:-}" != "$PR_FEEDBACK_GIT_PATH" ]; then
+  printf '%s\n' 'repoq did not receive the selected Git executable' >&2
+  exit 1
+fi
+if [ -n "${FIXTURE_REPOQ_ERROR:-}" ]; then
+  printf '%s\n' "$FIXTURE_REPOQ_ERROR" >&2
+  exit 1
+fi
+forge='{"provider":"forgejo","apiHost":"code.j4k.dev","host":"code.j4k.dev","slug":"owner/repo","owner":"owner","repo":"repo"}'
+printf '%s\n' "${FIXTURE_REPOQ_OUTPUT-$forge}"

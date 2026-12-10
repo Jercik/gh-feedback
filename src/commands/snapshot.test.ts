@@ -35,7 +35,7 @@ beforeAll(() => {
     ["-c", "commit.gpgsign=false", "commit", "--allow-empty", "--quiet", "-m", "test: fixture"],
     { cwd: checkout },
   );
-  execFileSync("git", ["remote", "add", "origin", "https://code.j4k.dev/owner/repo.git"], {
+  execFileSync("git", ["remote", "add", "origin", "git@forge-alias.example.test:owner/repo.git"], {
     cwd: checkout,
   });
 }, 120_000);
@@ -55,6 +55,7 @@ function run(
     timeout: 15_000,
     env: {
       ...process.env,
+      PATH: [path.join(import.meta.dirname, "fixtures/bin"), process.env.PATH].join(path.delimiter),
       ...(standalone ? { PATH: "", PR_FEEDBACK_GIT_PATH: "/no-git-for-explicit-snapshot" } : {}),
       PR_FEEDBACK_FGJ_PATH: fgj,
       FGJ_FIXTURE_USER: fgjUser,
@@ -285,7 +286,7 @@ describe("summary native resolution projection", () => {
 });
 
 describe("standalone explicit repository snapshot", () => {
-  it("does not require git or a checkout", () => {
+  it("does not require git, repoq, or a checkout", () => {
     const result = run("stable", ["snapshot", "--repo", "owner/repo", "--pr", "7"], true);
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({

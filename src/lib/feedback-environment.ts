@@ -1,5 +1,5 @@
 import { git, exitWithMessage } from "./git-helpers.js";
-import { detectProvider } from "./provider.js";
+import { detectOriginSlug } from "./detect-origin-slug.js";
 
 export function verifyPrerequisites(): { originSlug: string } {
   try {
@@ -12,17 +12,16 @@ export function verifyPrerequisites(): { originSlug: string } {
   } catch {
     return exitWithMessage("Error: Not a Git repository.");
   }
-  let origin: string;
   try {
-    origin = git("remote", "get-url", "origin");
+    git("remote", "get-url", "origin");
   } catch {
     return exitWithMessage("Error: Remote 'origin' not configured.");
   }
-  const provider = detectProvider(origin);
-  if (!provider) {
-    return exitWithMessage(
-      `Error: Unsupported git host for origin '${origin}'. Supported: code.j4k.dev, code.tail.j4k.dev.`,
-    );
+  let originSlug: string;
+  try {
+    originSlug = detectOriginSlug();
+  } catch (error) {
+    return exitWithMessage(error instanceof Error ? error.message : String(error));
   }
   try {
     if (!git("config", "user.name") || !git("config", "user.email")) {
@@ -31,7 +30,7 @@ export function verifyPrerequisites(): { originSlug: string } {
   } catch {
     return exitWithMessage("Error: Git user.name and user.email must be configured.");
   }
-  return { originSlug: provider.slug };
+  return { originSlug };
 }
 
 export function isIgnoredAuthor(login: string): boolean {

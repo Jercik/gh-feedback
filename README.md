@@ -46,7 +46,7 @@ All of these provide the same `pr-feedback` command.
 ## Prerequisites
 
 - Node.js 26.0.0+
-- Git installed (`git`), with `user.name` and `user.email` configured, and a repository with an `origin` remote. Both are unnecessary when you pass `--repo` and `--pr`.
+- For checkout detection: [`repoq`](https://code.j4k.dev/j4k-oss/repoq) on `PATH`, Git with `user.name` and `user.email` configured, and an `origin` remote. Pass both `--repo` and `--pr` to skip checkout detection.
 - the j4k `fgj` build v0.6.1-j4k.4 or newer, logged in to the API host. `pr-feedback` takes the API token from `fgj auth token` and the viewer's login from `fgj auth user`, so a token limited to repository and issue scopes is enough. A reply or reaction that Forgejo reports as written by a different account fails, naming both logins.
 
 The j4k Forgejo fork resolves inline review conversations through the local
@@ -88,20 +88,22 @@ export PR_FEEDBACK_GIT_PATH=/path/to/git
 export PR_FEEDBACK_FGJ_PATH=/path/to/fgj
 ```
 
+`PR_FEEDBACK_GIT_PATH` selects the Git executable for both `pr-feedback` and its call to `repoq forge --json`.
+
 For an origin that is already detected as Forgejo, override the REST API host — useful when the origin uses an SSH alias (e.g. a tailnet host) that differs from the HTTP API host:
 
 ```bash
 export PR_FEEDBACK_FORGEJO_API_HOST=code.j4k.dev
 ```
 
-This overrides only the API hostname. `pr-feedback` treats an origin as Forgejo only when `@j4k-oss/repoq` resolves it to the [Forge](https://code.j4k.dev/j4k-oss/pr-feedback/src/branch/main/CONTEXT.md#language), so this variable does not, on its own, enable any other instance.
+This overrides only the API hostname. `pr-feedback` treats an origin as Forgejo only when `repoq forge --json` resolves it to the [Forge](https://code.j4k.dev/j4k-oss/pr-feedback/src/branch/main/CONTEXT.md#language), so this variable does not, on its own, enable any other instance.
 
 ## Usage
 
 Every command acts on one pull request. `--pr <number>` selects it and defaults to the open
 PR whose head is the current branch. `--repo <owner/repo>` selects the repository and defaults
 to `origin`. `--repo` requires `--pr`, because a branch's PR is looked up only in origin's
-repository. With both given, no Git executable or checkout is needed.
+repository. With both given, no Git, `repoq`, or checkout is needed.
 
 ```bash
 # Read another PR without a checkout

@@ -16,7 +16,7 @@ export function createProgram(): Command {
     .option("-v, --verbose", "Show progress messages (quiet by default)");
   program.addHelpText(
     "before",
-    `Requires: fgj (Forgejo CLI) for code.j4k.dev; git unless both --repo and --pr are given\nOverride paths: ${GIT_PATH_ENV_VAR}, ${FGJ_PATH_ENV_VAR}\nForgejo API host: ${FORGEJO_API_HOST_ENV_VAR}\n\n`,
+    `Requires: fgj (Forgejo CLI) for code.j4k.dev; git and repoq unless both --repo and --pr are given\nOverride paths: ${GIT_PATH_ENV_VAR}, ${FGJ_PATH_ENV_VAR}\nForgejo API host: ${FORGEJO_API_HOST_ENV_VAR}\n\n`,
   );
   program.hook("preAction", (command) => {
     if ((command.opts() as { verbose?: boolean }).verbose) {

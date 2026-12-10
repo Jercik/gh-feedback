@@ -47,6 +47,7 @@ function run(args: string[], fixtureEnv: Record<string, string> = {}) {
     timeout: 15_000,
     env: {
       ...process.env,
+      PATH: [path.join(import.meta.dirname, "fixtures/bin"), process.env.PATH].join(path.delimiter),
       FIXTURE_MUTATION_LOG: mutationLog,
       PR_FEEDBACK_FGJ_PATH: fgj,
       PR_FEEDBACK_FORGEJO_API_HOST: "code.j4k.dev",

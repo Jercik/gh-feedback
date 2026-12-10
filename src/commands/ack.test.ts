@@ -46,6 +46,7 @@ function run(id: string) {
     timeout: 15_000,
     env: {
       ...process.env,
+      PATH: [path.join(import.meta.dirname, "fixtures/bin"), process.env.PATH].join(path.delimiter),
       PR_FEEDBACK_FGJ_PATH: fgj,
       PR_FEEDBACK_FORGEJO_API_HOST: "code.j4k.dev",
       NODE_OPTIONS: `--import=${new URL("fixtures/completion-api.test.fixture.ts", import.meta.url).href}`,

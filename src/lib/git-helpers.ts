@@ -3,7 +3,7 @@ import { resolveDependencyPath } from "./resolve-dependency-path.js";
 
 export const GIT_PATH_ENV_VAR = "PR_FEEDBACK_GIT_PATH";
 
-function getGitBinaryPath(): string {
+export function getGitBinaryPath(): string {
   return resolveDependencyPath({
     defaultPath: "git",
     envOverride: process.env[GIT_PATH_ENV_VAR],
