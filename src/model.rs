@@ -1,0 +1,528 @@
+use anyhow::{Result, bail};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Status {
+    Pending,
+    InProgress,
+    AwaitingReply,
+    Agreed,
+    Disagreed,
+    Acknowledged,
+    Dismissed,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::InProgress => "in-progress",
+            Self::AwaitingReply => "awaiting-reply",
+            Self::Agreed => "agreed",
+            Self::Disagreed => "disagreed",
+            Self::Acknowledged => "acknowledged",
+            Self::Dismissed => "dismissed",
+        }
+    }
+    pub fn done(self) -> bool {
+        self.settled() || self == Self::Disagreed
+    }
+    pub fn settled(self) -> bool {
+        matches!(self, Self::Agreed | Self::Acknowledged | Self::Dismissed)
+    }
+    pub fn reaction(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Pending => return None,
+            Self::InProgress => "eyes",
+            Self::AwaitingReply => "confused",
+            Self::Agreed => "+1",
+            Self::Disagreed => "-1",
+            Self::Acknowledged => "rocket",
+            Self::Dismissed => "hooray",
+        })
+    }
+}
+
+#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct User {
+    pub id: Option<i64>,
+    #[serde(deserialize_with = "login")]
+    pub login: Option<String>,
+}
+fn login<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+impl User {
+    pub fn author(&self) -> &str {
+        self.login.as_deref().unwrap_or("ghost")
+    }
+    pub fn ignored(&self) -> bool {
+        self.login.as_deref() == Some("vercel")
+    }
+}
+pub fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(
+    d: D,
+) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+#[derive(Debug, Deserialize)]
+pub struct Reaction {
+    pub content: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub user: User,
+}
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FindingState {
+    pub viewer_reactions: Option<Vec<String>>,
+    pub status: Option<Status>,
+    pub conflicting_final_reactions: bool,
+}
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Finding,
+    Reply,
+}
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize, Clone)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct Issue {
+    pub id: u64,
+    #[serde(skip_deserializing)]
+    pub kind: Kind,
+    #[serde(skip_deserializing)]
+    pub reply_to: Option<u64>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub user: User,
+    #[serde(default, deserialize_with = "nullable")]
+    pub body: String,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+    pub html_url: Option<String>,
+    #[serde(skip_serializing)]
+    pub pull_request_url: Option<String>,
+    #[serde(skip_serializing)]
+    pub issue_url: Option<String>,
+    #[serde(flatten, skip_deserializing)]
+    pub finding: FindingState,
+}
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize, Clone)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct Review {
+    pub id: u64,
+    pub state: String,
+    #[serde(skip_deserializing)]
+    pub unpublished: bool,
+    #[serde(default, deserialize_with = "nullable")]
+    pub user: User,
+    #[serde(default, deserialize_with = "nullable")]
+    pub body: String,
+    pub submitted_at: Option<String>,
+    pub commit_id: Option<String>,
+    pub html_url: Option<String>,
+    #[serde(skip_deserializing)]
+    pub backing_comment_id: Option<u64>,
+    #[serde(flatten, skip_deserializing)]
+    pub finding: FindingState,
+}
+impl Review {
+    pub fn is_item(&self) -> bool {
+        !self.unpublished && !crate::markers::trim_text(&self.body).is_empty()
+    }
+}
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    New,
+    Old,
+    #[default]
+    Zero,
+}
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Inline {
+    pub id: u64,
+    pub kind: Kind,
+    pub reply_to: Option<u64>,
+    pub user: User,
+    pub body: String,
+    pub created_at: Option<String>,
+    pub path: String,
+    pub position: i64,
+    pub original_position: i64,
+    pub extra_lines_count: i64,
+    pub side: Side,
+    pub display_line: i64,
+    pub pull_request_review_id: u64,
+    pub html_url: Option<String>,
+    pub resolver: Option<User>,
+    #[serde(flatten)]
+    pub finding: FindingState,
+    #[serde(skip)]
+    pub native_line: Option<i64>,
+    #[serde(skip)]
+    pub native_review: Option<u64>,
+}
+impl Inline {
+    pub fn file_line(&self) -> Option<i64> {
+        let start = if self.position > 0 {
+            self.position
+        } else {
+            self.original_position
+        };
+        if start <= 0 {
+            return None;
+        }
+        let line = (start + self.extra_lines_count).abs();
+        (line != 0).then_some(line)
+    }
+}
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Conversation {
+    pub review_id: u64,
+    pub path: String,
+    pub side: Side,
+    pub display_line: i64,
+    pub anchor_id: u64,
+    pub resolver: Option<User>,
+    pub comments: Vec<Inline>,
+}
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reviews {
+    pub total_count: u64,
+    pub distinct_count: usize,
+    pub count_gap: i64,
+    pub records: Vec<Review>,
+}
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Issues {
+    pub total_count: u64,
+    pub records: Vec<Issue>,
+}
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Comments {
+    pub reviews: Reviews,
+    pub issue_comments: Issues,
+    pub conversations: Vec<Conversation>,
+    pub unpublished_inline_comments: Vec<Inline>,
+}
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize, Default)]
+pub struct Pull {
+    pub number: u64,
+    pub html_url: String,
+    pub state: String,
+    pub title: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub body: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub user: Option<Option<PullUser>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub head: Option<Option<Head>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub base: Option<Option<Base>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub draft: Option<Option<bool>>,
+}
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct PullUser {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    id: Option<Option<i64>>,
+    login: String,
+}
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Head {
+    pub r#ref: String,
+    sha: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub repo: Option<Option<Repo>>,
+}
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Repo {
+    pub full_name: String,
+}
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Base {
+    r#ref: String,
+}
+#[derive(Debug, Serialize)]
+pub struct Snapshot {
+    pub schema: &'static str,
+    pub version: u8,
+    pub host: String,
+    pub slug: String,
+    pub pr: u64,
+    pub viewer: String,
+    pub limit: u64,
+    pub stable: bool,
+    pub diagnostics: Vec<String>,
+    #[serde(flatten)]
+    pub comments: Comments,
+    pub pull: Pull,
+}
+
+impl FindingState {
+    pub fn from_reactions(contents: Vec<String>, dismissible: bool) -> Self {
+        use Status::*;
+        let has = |s: Status| contents.iter().any(|r| Some(r.as_str()) == s.reaction());
+        let mut finals = [Agreed, Disagreed, Acknowledged, Dismissed]
+            .into_iter()
+            .filter(|s| (*s != Dismissed || dismissible) && has(*s));
+        let status = finals.next().unwrap_or_else(|| {
+            if has(AwaitingReply) {
+                AwaitingReply
+            } else if has(InProgress) {
+                InProgress
+            } else {
+                Pending
+            }
+        });
+        let conflict = finals.next().is_some();
+        Self {
+            viewer_reactions: Some(contents),
+            status: Some(if conflict { InProgress } else { status }),
+            conflicting_final_reactions: conflict,
+        }
+    }
+}
+
+impl Review {
+    pub fn normalize(&mut self) {
+        self.unpublished = self.state == "PENDING";
+        if !self.unpublished {
+            self.backing_comment_id = self.anchor();
+        }
+    }
+    pub fn anchor(&self) -> Option<u64> {
+        self.html_url
+            .as_deref()
+            .and_then(|s| s.rsplit_once("#issuecomment-"))
+            .map(|(_, n)| n)
+            .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|n| n.parse().ok())
+    }
+}
+
+#[derive(Deserialize)]
+pub struct RawInline {
+    id: u64,
+    #[serde(default, deserialize_with = "nullable")]
+    user: User,
+    #[serde(default, deserialize_with = "nullable")]
+    body: String,
+    #[serde(default, deserialize_with = "nullable")]
+    path: String,
+    position: Option<i32>,
+    original_position: Option<i32>,
+    extra_lines_count: Option<i32>,
+    created_at: Option<String>,
+    pull_request_review_id: Option<u64>,
+    html_url: Option<String>,
+    resolver: Option<User>,
+}
+impl RawInline {
+    pub fn normalize(self, review: u64, viewer: &str) -> Inline {
+        let position = i64::from(self.position.unwrap_or_default());
+        let original_position = i64::from(self.original_position.unwrap_or_default());
+        let extra_lines_count = i64::from(self.extra_lines_count.unwrap_or_default());
+        let side = if position != 0 {
+            Side::New
+        } else if original_position != 0 {
+            Side::Old
+        } else {
+            Side::Zero
+        };
+        let display_line = if position != 0 {
+            position
+        } else {
+            original_position
+        } + extra_lines_count;
+        let native_line = if position > 0 {
+            Some(position + extra_lines_count)
+        } else if original_position > 0 {
+            Some(-(original_position + extra_lines_count))
+        } else if self.position == Some(0) && self.original_position == Some(0) {
+            Some(extra_lines_count)
+        } else {
+            None
+        };
+        let reply_to = if self.user.login.as_deref() == Some(viewer) {
+            crate::markers::thread(&self.body)
+        } else {
+            None
+        };
+        Inline {
+            id: self.id,
+            kind: if reply_to.is_some() {
+                Kind::Reply
+            } else {
+                Kind::Finding
+            },
+            reply_to,
+            user: self.user,
+            body: self.body,
+            created_at: self.created_at,
+            path: self.path,
+            position,
+            original_position,
+            extra_lines_count,
+            side,
+            display_line,
+            pull_request_review_id: self.pull_request_review_id.unwrap_or(review),
+            html_url: self.html_url,
+            resolver: self.resolver,
+            finding: FindingState::default(),
+            native_line,
+            native_review: self.pull_request_review_id,
+        }
+    }
+}
+
+impl Inline {
+    pub fn native_key(&self) -> Option<(u64, i64, &str)> {
+        if self.path.is_empty() {
+            return None;
+        }
+        Some((self.native_review?, self.native_line?, &self.path))
+    }
+    pub fn order(&self) -> (i64, u64) {
+        (
+            self.created_at
+                .as_deref()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map_or(i64::MAX, |t| t.timestamp_millis()),
+            self.id,
+        )
+    }
+    pub fn service_finding(&self) -> Option<crate::service::Finding> {
+        crate::service::parse_finding(self.user.id, &self.path, &self.body)
+    }
+}
+pub fn inline_roots<'a>(comments: impl Iterator<Item = &'a Inline>, ids: &mut HashMap<u64, u64>) {
+    let mut sorted: Vec<_> = comments.collect();
+    sorted.sort_by_key(|c| c.id);
+    for c in sorted {
+        if c.kind == Kind::Finding {
+            ids.insert(c.id, c.id);
+        } else if let Some(root) = c.reply_to.and_then(|id| ids.get(&id).copied()) {
+            ids.insert(c.id, root);
+        }
+    }
+}
+impl Comments {
+    fn review_ids(&self) -> HashMap<u64, u64> {
+        let mut ids = self
+            .reviews
+            .records
+            .iter()
+            .filter(|r| r.is_item())
+            .filter_map(|r| r.backing_comment_id)
+            .map(|id| (id, id))
+            .collect();
+        inline_roots(
+            self.conversations.iter().flat_map(|group| &group.comments),
+            &mut ids,
+        );
+        ids
+    }
+
+    pub fn classify(&mut self, viewer: &str) {
+        let known = self.review_ids();
+        let comments = &mut self.issue_comments.records;
+        let positions: HashMap<_, _> = comments
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.id, i))
+            .collect();
+        let mut settled = HashSet::new();
+        for start in 0..comments.len() {
+            let mut visiting = HashSet::new();
+            let mut current = start;
+            while settled.insert(current) {
+                visiting.insert(current);
+                let comment = &mut comments[current];
+                if comment.user.login.as_deref() != Some(viewer) {
+                    break;
+                }
+                let Some(parent) = crate::markers::issue(&comment.body) else {
+                    break;
+                };
+                let target = positions.get(&parent);
+                if target.map_or_else(|| !known.contains_key(&parent), |n| visiting.contains(n)) {
+                    break;
+                }
+                comment.kind = Kind::Reply;
+                comment.reply_to = Some(parent);
+                let Some(&next) = target else {
+                    break;
+                };
+                current = next;
+            }
+        }
+    }
+    pub fn item_ids(&self) -> Result<HashMap<u64, u64>> {
+        let mut ids = self.review_ids();
+        let mut parents = HashMap::new();
+        for c in &self.issue_comments.records {
+            if c.kind == Kind::Finding {
+                ids.insert(c.id, c.id);
+            } else {
+                parents.insert(c.id, c.reply_to);
+            }
+        }
+        for c in &self.issue_comments.records {
+            let mut next = c.id;
+            let mut path = HashSet::new();
+            while !ids.contains_key(&next) {
+                let Some(parent) = parents
+                    .get(&next)
+                    .copied()
+                    .flatten()
+                    .filter(|_| path.insert(next))
+                else {
+                    bail!("Snapshot reply chain through comment {next} reaches no feedback item")
+                };
+                next = parent;
+            }
+            let root = ids[&next];
+            ids.extend(path.into_iter().map(|id| (id, root)));
+        }
+        Ok(ids)
+    }
+}
+
+#[cfg(test)]
+mod tests;

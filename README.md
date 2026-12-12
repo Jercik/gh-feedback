@@ -6,7 +6,21 @@ Semantic CLI for pull request feedback workflow. Provides workflow-oriented comm
 
 ## Installation
 
-`pr-feedback` is published only as `@j4k-oss/pr-feedback` on the `code.j4k.dev` registry, which reads anonymously.
+Download the [release](https://code.j4k.dev/j4k-oss/pr-feedback/releases) for Apple Silicon macOS 15 or later or GNU Linux (x86-64 or ARM64). Extract `pr-feedback` into a directory on your `PATH`. The executable runs without Node.js.
+
+On Apple Silicon Macs you can also use Homebrew. Uninstall any global npm or pnpm copy first so the shell finds the right executable.
+
+```sh
+brew tap j4k-oss/tools https://code.j4k.dev/j4k-oss/homebrew-tools.git
+brew trust --formula j4k-oss/tools/pr-feedback
+brew install j4k-oss/tools/pr-feedback
+```
+
+To build from source, install Rust and run `cargo install --locked --path .` in the checkout.
+
+### npm and pnpm
+
+`@j4k-oss/pr-feedback` on the `code.j4k.dev` registry packages the same executables with a POSIX `sh` launcher. The registry allows anonymous reads.
 
 Always map the `@j4k-oss` scope to the `code.j4k.dev` registry: without a mapping, `npm` looks on npmjs.org, finds nothing, and fails with a 404. For a one-time setup, add this line to `~/.npmrc`:
 
@@ -45,7 +59,7 @@ All of these provide the same `pr-feedback` command.
 
 ## Prerequisites
 
-- Node.js 26.0.0+
+- The Forgejo and review service HTTPS endpoints must use certificates trusted by the bundled public CA roots.
 - For checkout detection: [`repoq`](https://code.j4k.dev/j4k-oss/repoq) on `PATH`, Git with `user.name` and `user.email` configured, and an `origin` remote. Pass both `--repo` and `--pr` to skip checkout detection.
 - the j4k `fgj` build v0.6.1-j4k.4 or newer, logged in to the API host. `pr-feedback` takes the API token from `fgj auth token` and the viewer's login from `fgj auth user`, so a token limited to repository and issue scopes is enough. A reply or reaction that Forgejo reports as written by a different account fails, naming both logins.
 

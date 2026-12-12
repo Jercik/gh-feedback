@@ -1,0 +1,35 @@
+[package]
+name = "pr-feedback"
+version = "6.0.0"
+edition = "2024"
+rust-version = "1.90.0"
+description = "Read and answer feedback on a Forgejo pull request"
+license = "MIT"
+repository = "https://code.j4k.dev/j4k-oss/pr-feedback"
+readme = "README.md"
+publish = false
+
+[package.metadata.j4k]
+release-platform = ["darwin", "linux-gnu"]
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+clap = "4"
+signal-hook = "0.4"
+rustix = { version = "1", features = ["stdio"] }
+regex = "1"
+rustyline = { version = "17", default-features = false, features = ["buffer-redux"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+url = "2"
+wait-timeout = "0.2.1"
+
+[dev-dependencies]
+nix = { version = "0.30", features = ["term", "poll"] }
+httpmock = { version = "0.8", default-features = false }
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "forbid"
