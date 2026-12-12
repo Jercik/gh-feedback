@@ -39,8 +39,8 @@ program.addHelpText(
   "after",
   String.raw`
 Example workflow:
-  $ pr-feedback summary              # Get all feedback (pretty format)
-  $ pr-feedback summary --porcelain  # Get all feedback (TSV for scripting)
+  $ pr-feedback summary              # Get feedback (pretty format)
+  $ pr-feedback summary --porcelain  # Get feedback (TSV for scripting)
   $ pr-feedback start 456            # Mark #456 as in-progress
   $ pr-feedback agree 456 -m 'Fixed in abc123'
   $ pr-feedback disagree 456 -m 'Intentional, see docs'
@@ -67,7 +67,7 @@ Unix pipeline examples:
 
 program
   .command("summary")
-  .description("Get all PR feedback with semantic status")
+  .description("Get PR feedback with semantic status")
   .option("--hide-resolved", "Exclude resolved items")
   .option("-p, --porcelain", "Output as TSV (auto-detected when stdout is not a TTY)")
   .option("-j, --json", "Output as JSON")

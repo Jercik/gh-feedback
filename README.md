@@ -49,36 +49,6 @@ All of these provide the same `pr-feedback` command.
 - For checkout detection: [`repoq`](https://code.j4k.dev/j4k-oss/repoq) on `PATH`, Git with `user.name` and `user.email` configured, and an `origin` remote. Pass both `--repo` and `--pr` to skip checkout detection.
 - the j4k `fgj` build v0.6.1-j4k.4 or newer, logged in to the API host. `pr-feedback` takes the API token from `fgj auth token` and the viewer's login from `fgj auth user`, so a token limited to repository and issue scopes is enough. A reply or reaction that Forgejo reports as written by a different account fails, naming both logins.
 
-The j4k Forgejo fork resolves inline review conversations through the local
-`fgj` CLI; the [Commands](#commands) table says when each command resolves one. Plain PR
-comments have no hide API, so their status remains reaction-backed. Published review bodies are tracked through their native backing comment IDs.
-Inline review comments and plain PR comments (Forgejo issue comments) are surfaced and tracked normally.
-`start` reopens only conversations resolved by the authenticated account; a
-reviewer's resolution remains visible in `detail` and is deliberately preserved.
-It changes reactions only after any required reopen succeeds. If reopening
-reports an operational error, correct the cause and rerun `start`; the retry
-re-reads native state, reconciling both a request that never landed and one whose
-server-side reopen succeeded before the error surfaced.
-If `agree` or `disagree` records its final reaction but reports an operational
-completion failure, do not repeat the outcome command because that duplicates
-the reply. Inspect the native anchor and retry only `fgj pr review resolve` or
-`fgj pr review unresolve` when the expected transition did not land.
-
-When one native Forgejo conversation contains several feedback items, each
-item's reaction is recorded independently, so any item that is not yet
-[settled](#commands) defers the shared conversation's resolution.
-Because native resolution belongs to the whole conversation, `start` or a
-viewer-owned `disagree` on any finding reopens that shared conversation.
-Siblings keep their final reactions, and the conversation resolves
-again once every finding is settled.
-`summary --hide-resolved` hides a settled item as soon as its
-own final reaction is recorded, even when an unsettled sibling defers the
-native conversation resolution. Every other inline finding remains visible
-while its native conversation is open. A conversation resolved by
-another user hides all of its findings because `start` and `disagree` preserve
-that user's resolution. Plain PR comments have no conversation axis, so their
-final reaction still controls that filter.
-
 ### Custom Paths
 
 To use a specific binary (or one not in `PATH`), set:
@@ -113,7 +83,7 @@ pr-feedback summary --repo owner/repo --pr 12 --json
 # Act on another PR of the origin repository
 pr-feedback ack 123456 --pr 12
 
-# Get all PR feedback with status
+# Get PR feedback with status
 pr-feedback summary
 
 # Get TSV output for scripting
@@ -161,22 +131,49 @@ pr-feedback agree 123456 -m 'Fixed' --dry-run
 
 ## Commands
 
-| Command                                    | Description                                                                                                                                                                                                                    |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `summary`                                  | Get all PR feedback with semantic status                                                                                                                                                                                       |
-| [`snapshot`](#complete-feedback-snapshots) | Read a complete, versioned feedback snapshot                                                                                                                                                                                   |
-| [`review`](#review-service-facts)          | Read the review service's facts for the PR's automated review                                                                                                                                                                  |
-| `detail <id>`                              | Fetch an item's full untruncated content and the PR comment replies attached to it                                                                                                                                             |
-| `start <id>`                               | Mark as work-in-progress (adds eyes reaction)                                                                                                                                                                                  |
-| `agree <id> -m "..."`                      | Fixed (reply + thumbs_up; resolves its inline conversation, if any, once every item in it is settled)                                                                                                                          |
-| `disagree <id> -m "..."`                   | Won't fix (reply + thumbs_down; leaves its inline conversation, if any, for the reviewer to resolve, reopening it only if you resolved it)                                                                                     |
-| `dismiss <id> -m "..."`                    | Reject a [review-service finding](#dismissing-review-service-findings) until it is reopened (reply + hooray; records the dismissal with the review service; resolves its inline conversation once every item in it is settled) |
-| `reopen <id> -m "..."`                     | Reconsider a dismissal (reply; records the reopening with the review service, then works like `start`)                                                                                                                         |
-| `ask <id> -m "..."`                        | Need clarification (reply + confused)                                                                                                                                                                                          |
-| `ack <id>`                                 | Acknowledge noise (rocket; resolves its inline conversation, if any, once every item in it is settled)                                                                                                                         |
-| `reply <id> -m "..."`                      | Reply only (status, reactions and conversation unchanged)                                                                                                                                                                      |
+| Command                                    | Description                                                                                                                                                                                                                          |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `summary`                                  | Get PR feedback with semantic status                                                                                                                                                                                                 |
+| [`snapshot`](#complete-feedback-snapshots) | Read a complete, versioned feedback snapshot                                                                                                                                                                                         |
+| [`review`](#review-service-facts)          | Read the review service's facts for the PR's automated review                                                                                                                                                                        |
+| `detail <id>`                              | Fetch an item's full untruncated content and the PR comment replies attached to it                                                                                                                                                   |
+| `start <id>`                               | Mark as work-in-progress (reopens the conversation if you resolved it, then adds eyes)                                                                                                                                               |
+| `agree <id> -m "..."`                      | Fixed (reply + thumbs_up; resolves its inline conversation, if any, when [ready](#conversation-resolution))                                                                                                                          |
+| `disagree <id> -m "..."`                   | Won't fix (reply + thumbs_down; leaves its inline conversation, if any, for the reviewer to resolve, reopening it only if you resolved it)                                                                                           |
+| `dismiss <id> -m "..."`                    | Reject a [review-service finding](#dismissing-review-service-findings) until it is reopened (reply + hooray; records the dismissal with the review service; resolves its inline conversation when [ready](#conversation-resolution)) |
+| `reopen <id> -m "..."`                     | Reconsider a dismissal (reply; records the reopening with the review service, then works like `start`)                                                                                                                               |
+| `ask <id> -m "..."`                        | Need clarification (reply + confused)                                                                                                                                                                                                |
+| `ack <id>`                                 | Acknowledge noise (rocket; resolves its inline conversation, if any, when [ready](#conversation-resolution))                                                                                                                         |
+| `reply <id> -m "..."`                      | Reply only (status, reactions and conversation unchanged)                                                                                                                                                                            |
 
 An item is settled once it is agreed, acknowledged or dismissed; a disagreed item leaves its conversation for the reviewer.
+
+### Conversation resolution
+
+Plain PR comments (Forgejo issue comments) have no conversation to resolve.
+Their status depends on reactions.
+
+Each finding in an inline conversation has its own reactions. The conversation
+is ready to resolve once every finding except those from `vercel` is
+[settled](#commands). If Forgejo provides too little information to group
+the findings, the CLI leaves the conversation open.
+
+The CLI reopens a conversation only if you resolved it. Reopening leaves
+sibling reactions unchanged. Check the conversation’s `resolver` in [`snapshot`](#complete-feedback-snapshots) to see who resolved it.
+
+If `start` cannot reopen a conversation, it stops before changing reactions.
+Correct the error and rerun `start`. It checks the current state, so it can
+recover even if the server reopened the conversation before the error surfaced.
+
+If `agree` or `disagree` recorded the final reaction but failed to update the
+conversation, **do not repeat the command**.
+Check the native anchor. If the expected change did not land, retry only
+`fgj pr review resolve` or `fgj pr review unresolve`.
+
+`summary --hide-resolved` hides settled inline findings even while an unsettled
+sibling keeps the conversation open. It hides every finding in a resolved
+conversation. For a plain PR comment, the flag hides the item once its status
+is final, even if you disagreed.
 
 ### Complete feedback snapshots
 
@@ -263,17 +260,19 @@ If a later step fails after the reply landed, the command exits 1 and says what 
 
 ### Summary Output
 
-The `summary` command outputs all PR feedback with semantic status. Status combines your reactions with resolution state:
+`summary` omits feedback from `vercel`, even without `--hide-resolved`. Use [`snapshot`](#complete-feedback-snapshots) to include it.
+
+Status combines your reactions with resolution state:
 
 | Status           | Meaning                                                                                                                |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `pending`        | Needs attention (no reaction, not done)                                                                                |
 | `in-progress`    | Work started, or reactions and resolution disagree (e.g. conflicting final reactions, resolved with no final reaction) |
 | `awaiting-reply` | Asked a question (😕), not resolved; a reply does not clear it                                                         |
-| `agreed`         | Fixed (👍; the conversation may stay open, see [Prerequisites](#prerequisites))                                        |
+| `agreed`         | Fixed (👍; the conversation may stay open, see [Conversation resolution](#conversation-resolution))                    |
 | `disagreed`      | Won't fix (👎; `disagree` never resolves the conversation)                                                             |
 | `acknowledged`   | Noted, no action (🚀; the conversation may stay open)                                                                  |
-| `dismissed`      | Review-service finding rejected until reopened (🎉; resolves the conversation once every item in it is settled)        |
+| `dismissed`      | Review-service finding rejected until reopened (🎉; resolves the conversation when [ready](#conversation-resolution))  |
 
 When a reply cannot thread under its item, `reply` and the outcome commands post a PR
 comment that starts with `> Replying to comment #<id>` (or `review #<id>`,
@@ -355,7 +354,7 @@ Before first use in a session, run `pr-feedback --help` and subcommand help (e.g
 
 A ready-made slash command is available in the repository at [`slash-command/process-feedback.md`](https://code.j4k.dev/j4k-oss/pr-feedback/src/branch/main/slash-command/process-feedback.md). The prompt works with Claude Code, Cursor, and other agents that support markdown-based commands.
 
-To install for Claude Code, download the file to your project's `.claude/commands/` directory. Then invoke with `/process-feedback`. The command works through every PR feedback item so none is dropped or left ambiguous. It dismisses an incorrect review-service finding instead of disagreeing with it, which also records the dismissal with the review service.
+To install for Claude Code, download the file to your project's `.claude/commands/` directory. Then invoke with `/process-feedback`. The command works through the items in [the summary](#summary-output). It dismisses an incorrect review-service finding instead of disagreeing with it, which also records the dismissal with the review service.
 
 ## License
 

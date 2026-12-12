@@ -133,7 +133,7 @@ When uncertain, ask: "Would a thorough developer include this in the same PR?" I
 
 ## Reviewer context limitations
 
-Approach reviewer feedback with healthy skepticism. Reviewers often lack critical context about your project's architecture, constraints, design decisions, and history. This context asymmetry means well-intentioned feedback may be:
+Reviewers often lack critical context about your project's architecture, constraints, design decisions, and history. This context asymmetry means well-intentioned feedback may be:
 
 - Based on incorrect assumptions about how the project works
 - Applying patterns that don't fit your specific situation
@@ -152,7 +152,7 @@ At the start of the session, run `pr-feedback --help` to understand available co
 
 ## 2. Get context
 
-Run `pr-feedback summary --json` to read all feedback items with their current status and actionability.
+Run `pr-feedback summary --json` to read the tracked items with their current status and actionability.
 
 Items with `id: null` or `actionable: false` have no mutation target. Read their full `body`, investigate their claims, and fix valid issues alongside actionable feedback. Report their outcome using `reviewId` as provenance, including any remaining untrackable status. Never pass them to `start`, `detail`, or resolution commands, and never substitute the review entity ID for a missing comment ID. The mutation queue and completion checks below apply only to items with a non-null ID and `actionable` not false. If a nonactionable claim remains unresolved or needs clarification, report processing blocked on that claim; absence of an action target does not settle it.
 
@@ -193,8 +193,6 @@ Run `pr-feedback start <id>` to mark the item as `in-progress`.
 1. **Check for truncation:** If the body shows `[TRUNCATED]`, run `pr-feedback detail <id>` to fetch full content.
 
 2. **Verify claims with extreme skepticism:**
-
-   Remember: reviewers lack your project context and are frequently wrong. Treat every claim as unverified until you confirm it yourself.
 
    **For claims about your codebase:**
    - Check if the code still exists or was already fixed
