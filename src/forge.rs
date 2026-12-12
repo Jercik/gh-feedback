@@ -1,5 +1,5 @@
 use crate::{
-    model::{Inline, Issue, Pull, RawInline, Reaction, Review},
+    model::{Inline, Issue, Pull, RawInline, Reaction, ReplyRef, Review},
     tools,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -21,6 +21,7 @@ struct Api {
     agent: ureq::Agent,
     token: OnceCell<String>,
     viewer: OnceCell<String>,
+    page_size: OnceCell<u64>,
     host: String,
 }
 struct Response {
@@ -85,6 +86,7 @@ impl Api {
             agent,
             token: OnceCell::new(),
             viewer: OnceCell::new(),
+            page_size: OnceCell::new(),
         }
     }
     fn viewer(&self) -> Result<&str> {
@@ -104,16 +106,31 @@ impl Api {
         }
         Ok(self.token.get().unwrap())
     }
+    fn transmit(
+        &self,
+        request: ureq::http::Request<impl ureq::AsSendBody>,
+        timeout: Duration,
+    ) -> Result<ureq::http::Response<ureq::Body>> {
+        use ureq::RequestExt;
+        Ok(request
+            .with_agent(&self.agent)
+            .configure()
+            .timeout_global(Some(timeout))
+            .build()
+            .run()?)
+    }
+
     fn send(
         &self,
         path: &str,
         mut method: &str,
-        mut data: Option<&Value>,
+        data: Option<&Value>,
     ) -> Result<ureq::http::Response<ureq::Body>> {
         let mut url = Url::parse(&self.base)?.join(path)?;
         let mut authorize = true;
         let token = self.token()?;
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let mut bytes = data.map(serde_json::to_vec).transpose()?;
         for _ in 0..=20 {
             let mut request = ureq::http::Request::builder()
                 .method(method)
@@ -125,23 +142,14 @@ impl Api {
             let timeout = deadline
                 .checked_duration_since(std::time::Instant::now())
                 .context("no response within 15 seconds")?;
-            use ureq::RequestExt;
-            let response = match data {
-                Some(body) => request
-                    .header("Content-Type", "application/json")
-                    .body(serde_json::to_vec(body)?)?
-                    .with_agent(&self.agent)
-                    .configure()
-                    .timeout_global(Some(timeout))
-                    .build()
-                    .run()?,
-                None => request
-                    .body(())?
-                    .with_agent(&self.agent)
-                    .configure()
-                    .timeout_global(Some(timeout))
-                    .build()
-                    .run()?,
+            let response = match &bytes {
+                Some(payload) => self.transmit(
+                    request
+                        .header("Content-Type", "application/json")
+                        .body(payload)?,
+                    timeout,
+                )?,
+                None => self.transmit(request.body(())?, timeout)?,
             };
             let code = response.status().as_u16();
             let Some(location) = response
@@ -160,7 +168,7 @@ impl Api {
             url = next;
             if code == 303 || (matches!(code, 301 | 302) && method == "POST") {
                 method = "GET";
-                data = None;
+                bytes = None;
             }
         }
         bail!("too many redirects")
@@ -217,17 +225,21 @@ impl Api {
         self.request(path, Request::Get)
     }
     fn limit(&self) -> Result<u64> {
-        self.get("settings/api")?.data["max_response_items"]
+        if let Some(size) = self.page_size.get() {
+            return Ok(*size);
+        }
+        let size = self.get("settings/api")?.data["max_response_items"]
             .as_u64()
             .filter(|n| (1..=MAX_SAFE).contains(n))
-            .context("GET settings/api: invalid max_response_items")
+            .context("GET settings/api: invalid max_response_items")?;
+        Ok(*self.page_size.get_or_init(|| size))
     }
     fn pages<T: DeserializeOwned>(
         &self,
         path: &str,
         query: &[(&str, &str)],
-        limit: u64,
     ) -> Result<(u64, Vec<T>)> {
+        let limit = self.limit()?;
         let mut records = Vec::new();
         let mut count = 0;
         for page in 1..=1000 {
@@ -314,7 +326,6 @@ impl Forge {
                 let (_, pulls) = api.pages::<Pull>(
                     &format!("repos/{slug}/pulls"),
                     &[("state", "open"), ("head", &branch)],
-                    api.limit()?,
                 )?;
                 select(&pulls, &branch, &slug)?
             }
@@ -343,10 +354,10 @@ impl Forge {
         );
         Ok(pull)
     }
-    pub fn reviews(&self, limit: u64) -> Result<(u64, Vec<Review>)> {
-        let (count, mut reviews) =
-            self.api
-                .pages::<Review>(&format!("{}/reviews", self.pull_path()), &[], limit)?;
+    pub fn reviews(&self) -> Result<(u64, Vec<Review>)> {
+        let (count, mut reviews) = self
+            .api
+            .pages::<Review>(&format!("{}/reviews", self.pull_path()), &[])?;
         for review in &mut reviews {
             review.normalize();
         }
@@ -361,7 +372,8 @@ impl Forge {
         );
         Ok(serde_json::from_value(data)?)
     }
-    pub fn inline(&self, id: u64, viewer: &str) -> Result<Vec<Inline>> {
+    pub fn inline(&self, review: &Review, viewer: &str) -> Result<Vec<Inline>> {
+        let id = review.id;
         let route = format!("{}/reviews/{id}/comments", self.pull_path());
         let data = self.api.get(&route)?.data;
         ensure!(
@@ -372,13 +384,13 @@ impl Forge {
         Ok(raw
             .unwrap_or_default()
             .into_iter()
-            .map(|r| r.normalize(id, viewer))
+            .map(|r| r.normalize(review, viewer))
             .collect())
     }
     pub fn published(&self, reviews: &[Review]) -> Result<Vec<Inline>> {
         let mut all = Vec::new();
         for r in reviews.iter().filter(|r| !r.unpublished) {
-            all.extend(self.inline(r.id, self.viewer()?)?);
+            all.extend(self.inline(r, self.viewer()?)?);
         }
         Ok(all)
     }
@@ -436,7 +448,7 @@ impl Forge {
     fn reaction_path(&self, id: u64) -> String {
         format!("repos/{}/issues/comments/{id}/reactions", self.slug)
     }
-    pub fn snapshot_reactions(&self, id: u64) -> Result<Vec<Reaction>> {
+    pub fn required_reactions(&self, id: u64) -> Result<Vec<Reaction>> {
         let path = self.reaction_path(id);
         let data = self.api.get(&path)?.data;
         ensure!(
@@ -445,8 +457,8 @@ impl Forge {
         );
         Ok(serde_json::from_value::<Option<Vec<Reaction>>>(data)?.unwrap_or_default())
     }
-    pub fn reactions(&self, id: u64) -> Result<Vec<Reaction>> {
-        Ok(optional(self.snapshot_reactions(id))?.unwrap_or_default())
+    pub fn reactions_or_empty_on_404(&self, id: u64) -> Result<Vec<Reaction>> {
+        Ok(optional(self.required_reactions(id))?.unwrap_or_default())
     }
     pub fn react(&self, id: u64, content: &str, add: bool) -> Result<()> {
         let data = json!({"content":content});
@@ -460,16 +472,19 @@ impl Forge {
         )?;
         Ok(())
     }
-    pub fn post_reply(&self, review: Option<u64>, body: Value) -> Result<(u64, String)> {
+    pub fn post_reply(&self, review: Option<u64>, body: Value) -> Result<ReplyRef> {
         let path = match review {
             Some(id) => format!("{}/reviews/{id}/comments", self.pull_path()),
             None => self.issues_path(),
         };
         let data = self.api.request(&path, Request::Post(&body))?.data;
-        let (Some(id), Some(url)) = (data["id"].as_u64(), data["html_url"].as_str()) else {
+        let Some(id) = data["id"].as_u64() else {
             bail!("Forgejo POST {path}: missing JSON reply response; the reply may already exist")
         };
-        Ok((id, url.to_owned()))
+        Ok(ReplyRef {
+            id,
+            url: data["html_url"].as_str().map(str::to_owned),
+        })
     }
 }
 

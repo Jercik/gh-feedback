@@ -6,7 +6,11 @@ Semantic CLI for pull request feedback workflow. Provides workflow-oriented comm
 
 ## Installation
 
-Download the [release](https://code.j4k.dev/j4k-oss/pr-feedback/releases) for Apple Silicon macOS 15 or later or GNU Linux (x86-64 or ARM64). Extract `pr-feedback` into a directory on your `PATH`. The executable runs without Node.js.
+Download the [release](https://code.j4k.dev/j4k-oss/pr-feedback/releases) for Apple Silicon macOS 15 or later or GNU Linux (x86-64 or ARM64). The executable runs without Node.js.
+
+To verify a Linux archive, create a directory beside `sha256sums.txt` named after the archive without `.tar.gz`. Save the archive in that directory. Run `sha256sum --check --ignore-missing sha256sums.txt` from the directory containing the checksum file and check that your archive is marked `OK`.
+
+Extract `pr-feedback` into a directory on your `PATH`.
 
 On Apple Silicon Macs you can also use Homebrew. Uninstall any global npm or pnpm copy first so the shell finds the right executable.
 
@@ -75,13 +79,13 @@ export PR_FEEDBACK_REPOQ_PATH=/path/to/repoq
 
 `PR_FEEDBACK_GIT_PATH` selects the Git executable for both `pr-feedback` and its call to `repoq forge --json`.
 
-For an origin that is already detected as Forgejo, override the REST API host — useful when the origin uses an SSH alias (e.g. a tailnet host) that differs from the HTTP API host:
+`PR_FEEDBACK_FORGEJO_API_HOST` sets the API host for requests and `fgj` login lookup. The default is `code.j4k.dev`:
 
 ```bash
 export PR_FEEDBACK_FORGEJO_API_HOST=code.j4k.dev
 ```
 
-This overrides only the API hostname. `pr-feedback` treats an origin as Forgejo only when `repoq forge --json` resolves it to the [Forge](https://code.j4k.dev/j4k-oss/pr-feedback/src/branch/main/CONTEXT.md#language), so this variable does not, on its own, enable any other instance.
+When you omit `--repo`, `repoq forge --json` must still detect the origin as the [Forge](https://code.j4k.dev/j4k-oss/pr-feedback/src/branch/main/CONTEXT.md#language). With `--repo` and `--pr`, `pr-feedback` skips origin detection and uses the configured host directly.
 
 ## Usage
 
@@ -136,11 +140,11 @@ pr-feedback ask 123456 -m 'Could you clarify the expected behavior?'
 # Acknowledge noise
 pr-feedback ack 123456
 
-# Reply without changing status (no reaction or resolution change); prints the reply URL
+# Reply without changing status (no reaction or resolution change); prints the reply URL when available
 pr-feedback reply 123456 -m 'Tracked in https://code.j4k.dev/owner/repo/pulls/12'
 
 # Preview any action without executing
-pr-feedback agree 123456 -m 'Fixed' --dry-run
+pr-feedback agree 123456 -m 'Fixed' --dry-run --verbose
 ```
 
 ## Commands
@@ -151,14 +155,18 @@ pr-feedback agree 123456 -m 'Fixed' --dry-run
 | [`snapshot`](#complete-feedback-snapshots) | Read a complete, versioned feedback snapshot                                                                                                                                                                                         |
 | [`review`](#review-service-facts)          | Read the review service's facts for the PR's automated review                                                                                                                                                                        |
 | `detail <id>`                              | Fetch an item's full untruncated content and the PR comment replies attached to it                                                                                                                                                   |
-| `start <id>`                               | Mark as work-in-progress (reopens the conversation if you resolved it, then adds eyes)                                                                                                                                               |
-| `agree <id> -m "..."`                      | Fixed (reply + thumbs_up; resolves its inline conversation, if any, when [ready](#conversation-resolution))                                                                                                                          |
-| `disagree <id> -m "..."`                   | Won't fix (reply + thumbs_down; leaves its inline conversation, if any, for the reviewer to resolve, reopening it only if you resolved it)                                                                                           |
-| `dismiss <id> -m "..."`                    | Reject a [review-service finding](#dismissing-review-service-findings) until it is reopened (reply + hooray; records the dismissal with the review service; resolves its inline conversation when [ready](#conversation-resolution)) |
+| `start <id>`                               | Mark as work-in-progress (reopens the conversation if you resolved it, then adds 👀 `eyes`)                                                                                                                                               |
+| `agree <id> -m "..."`                      | Fixed (reply + 👍 `+1`; resolves its inline conversation, if any, when [ready](#conversation-resolution))                                                                                                                          |
+| `disagree <id> -m "..."`                   | Won't fix (reply + 👎 `-1`; leaves its inline conversation, if any, for the reviewer to resolve, reopening it only if you resolved it)                                                                                           |
+| `dismiss <id> -m "..."`                    | Reject a [review-service finding](#dismissing-review-service-findings) until reopened (reply + 🎉 `hooray`; resolves its inline conversation when [ready](#conversation-resolution))                                                       |
 | `reopen <id> -m "..."`                     | Reconsider a dismissal (reply; records the reopening with the review service, then works like `start`)                                                                                                                               |
-| `ask <id> -m "..."`                        | Need clarification (reply + confused)                                                                                                                                                                                                |
-| `ack <id>`                                 | Acknowledge noise (rocket; resolves its inline conversation, if any, when [ready](#conversation-resolution))                                                                                                                         |
+| `ask <id> -m "..."`                        | Need clarification (reply + 😕 `confused`; conversation resolution unchanged)                                                                                                                                                             |
+| `ack <id>`                                 | Acknowledge noise (🚀 `rocket`; resolves its inline conversation, if any, when [ready](#conversation-resolution))                                                                                                                         |
 | `reply <id> -m "..."`                      | Reply only (status, reactions and conversation unchanged)                                                                                                                                                                            |
+
+When a command posts or reuses a reply, it prints the reply URL on success.
+If Forgejo provides a comment ID but no URL, the command reports the ID on
+stderr instead. The reply exists. Don't post it again.
 
 An item is settled once it is agreed, acknowledged or dismissed; a disagreed item leaves its conversation for the reviewer.
 
@@ -167,10 +175,11 @@ An item is settled once it is agreed, acknowledged or dismissed; a disagreed ite
 Plain PR comments (Forgejo issue comments) have no conversation to resolve.
 Their status depends on reactions.
 
-Each finding in an inline conversation has its own reactions. The conversation
-is ready to resolve once every finding except those from `vercel` is
-[settled](#commands). If Forgejo provides too little information to group
-the findings, the CLI leaves the conversation open.
+Each finding in an inline conversation has its own reactions. Acting on a
+finding from `vercel` never resolves the conversation. For any other finding,
+the CLI resolves the conversation once all findings except those from
+`vercel` are [settled](#commands). If Forgejo provides too little information
+to group the findings, the CLI leaves the conversation open.
 
 The CLI reopens a conversation only if you resolved it. Reopening leaves
 sibling reactions unchanged. Check the conversation’s `resolver` in [`snapshot`](#complete-feedback-snapshots) to see who resolved it.
@@ -178,6 +187,11 @@ sibling reactions unchanged. Check the conversation’s `resolver` in [`snapshot
 If `start` cannot reopen a conversation, it stops before changing reactions.
 Correct the error and rerun `start`. It checks the current state, so it can
 recover even if the server reopened the conversation before the error surfaced.
+
+If `ack` fails while updating the item, it tries to restore your previous
+reactions. Forgejo may have resolved the conversation even if `ack` never
+received confirmation. Check your reactions and the conversation’s `resolver`
+in `snapshot` before retrying.
 
 If `agree` or `disagree` recorded the final reaction but failed to update the
 conversation, **do not repeat the command**.
@@ -222,11 +236,15 @@ is the ID the marker names, which can be another reply, an inline comment or a
 review body's backing comment, and its `viewerReactions` and `status` are
 `null`, because a reply is not tracked. Every other PR comment, including one
 whose marker leads to no item, has `kind: "finding"`, `replyTo: null` and its
-own status. An inline comment record differs: it is `kind: "reply"` whenever it
-carries the viewer's marker, even when `replyTo` names a comment that is not in
-the document.
+own status. Status commands reject a tracked item's PR replies and name the
+item to update instead. You can still use `reply` on those comments.
 
-Replies retain the persisted `<!-- gh-feedback:reply-to:ID -->` marker so existing PR replies continue to attach to their original feedback items. The marker is a stored-data contract, not a command or package alias.
+An inline comment record differs: it is `kind: "reply"` whenever it
+carries the viewer's marker, even when `replyTo` names a comment that is not in
+the document. Status commands follow an inline reply to its finding. If they
+cannot find it, they reject the status change. You can still use `reply`.
+
+Native inline replies retain the persisted `<!-- gh-feedback:reply-to:ID -->` marker so existing inline replies continue to attach to their original feedback items. The marker is a stored-data contract, not a command or package alias.
 
 ### Reading as another account
 
@@ -264,13 +282,15 @@ The service address and capability token come from `REVIEW_SERVICE_URL` and `REV
 
 ### Dismissing review-service findings
 
-The review service posts its findings as inline review comments from the Actions identity. `dismiss` rejects one of them in a single command: it replies, adds the hooray reaction (🎉), and records a `dismissed` disposition with the review service, so the finding stays closed in later reviews until `reopen` reconsiders it. It then resolves the finding's conversation once every other item in it is settled. On an item that is not a review-service finding, `dismiss` fails with `Error: #<id> is not a review-service finding; use 'disagree'.`
+The review service posts its findings as inline review comments from the Actions identity. `dismiss` rejects one of them in a single command: it replies and records a `dismissed` disposition with the review service. That keeps the finding closed in later reviews until `reopen` reconsiders it. After confirming the disposition, `dismiss` adds the hooray reaction (🎉) and resolves the conversation when [ready](#conversation-resolution). On an item that is not a review-service finding, `dismiss` fails with `Error: #<id> is not a review-service finding; use 'disagree'.`
 
-The command needs the same [service credentials](#review-service-facts) as `review`. It makes every check before its first write except those that confirm the recorded disposition, and `--dry-run` stops before that write. Only `reopen` changes a dismissed finding's status (`reply` still comments on it), so the forge and the service keep agreeing about the finding.
+The command needs the same [service credentials](#review-service-facts) as `review`. `--dry-run` makes no writes and cannot confirm that the conversation will resolve. For an open conversation, the CLI checks whether sibling findings allow resolution only after recording the dismissal and adding the reaction. Once your dismissal completes, only `reopen` changes your status on the finding because it also reverses the service decision. You can still use `reply` to comment.
 
-If a later step fails after the reply landed, the command exits 1 and says what landed. Unless it reports that a later or different decision is recorded on the claim, rerun it with the same message: it reuses the reply, skips a disposition that is already recorded, and finishes the rest.
+If a later step fails after the reply landed, the command exits 1 and says what landed. Unless it reports that a later or different decision is recorded on the claim, rerun it with the same message. The command skips a matching recorded decision. Otherwise it may post another reply. It can reuse your matching reply only if there is no current decision or the reply is newer than that decision. Equal timestamps do not count. The warning identifies a posted reply by URL or, if Forgejo returned no URL, by comment ID.
 
-`reopen <id> -m "..."` reconsiders a dismissal. It replies, records a `reopened` disposition, reopens the conversation if you resolved it, and sets the eyes reaction. A later `dismiss` of the same finding posts a new reply.
+If the service records your dismissal but Forgejo rejects the 🎉 reaction, rerun `dismiss` with the same message before making another status change. Ordinary status commands check your reactions, not the service decision, so they can still succeed while your reaction is missing.
+
+`reopen <id> -m "..."` reconsiders a dismissal. It replies, records a `reopened` disposition, reopens the conversation if you resolved it, and sets the eyes reaction. A later `dismiss` can reuse a matching reply posted after the reopening.
 
 ### Summary Output
 
@@ -280,9 +300,9 @@ Status combines your reactions with resolution state:
 
 | Status           | Meaning                                                                                                                |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `pending`        | Needs attention (no reaction, not done)                                                                                |
+| `pending`        | Needs attention (none of your reactions sets a status)                                                                 |
 | `in-progress`    | Work started, or reactions and resolution disagree (e.g. conflicting final reactions, resolved with no final reaction) |
-| `awaiting-reply` | Asked a question (😕), not resolved; a reply does not clear it                                                         |
+| `awaiting-reply` | Asked a question (😕); a reply does not clear the reaction                                                              |
 | `agreed`         | Fixed (👍; the conversation may stay open, see [Conversation resolution](#conversation-resolution))                    |
 | `disagreed`      | Won't fix (👎; `disagree` never resolves the conversation)                                                             |
 | `acknowledged`   | Noted, no action (🚀; the conversation may stay open)                                                                  |

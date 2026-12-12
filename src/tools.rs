@@ -12,6 +12,22 @@ use wait_timeout::ChildExt;
 
 pub const HOST: &str = "code.j4k.dev";
 
+pub const FGJ_MINIMUM: &str = "v0.6.1-j4k.4";
+
+#[derive(Debug)]
+pub struct CommandFailure {
+    label: String,
+    pub diagnostic: String,
+}
+
+impl std::fmt::Display for CommandFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} failed:\n{}", self.label, self.diagnostic)
+    }
+}
+
+impl std::error::Error for CommandFailure {}
+
 pub fn valid_login(s: &str) -> bool {
     s.split(['.', '-', '_'])
         .all(|word| !word.is_empty() && word.bytes().all(|c| c.is_ascii_alphanumeric()))
@@ -76,12 +92,12 @@ fn run(name: &str, args: &[&str]) -> Result<(String, String)> {
     let mut child = match child {
         Err(err) if err.kind() == ErrorKind::NotFound => {
             let remedy = match name {
-                "git" => "To fix: install git, or set PR_FEEDBACK_GIT_PATH=/path/to/git",
+                "git" => "To fix: install git, or set PR_FEEDBACK_GIT_PATH=/path/to/git".into(),
                 "fgj" => {
-                    "To fix, either:\n  1. Install the j4k fgj build v0.6.1-j4k.4 or newer\n  2. Set PR_FEEDBACK_FGJ_PATH=/path/to/fgj"
+                    format!("To fix, either:\n  1. Install the j4k fgj build {FGJ_MINIMUM} or newer\n  2. Set PR_FEEDBACK_FGJ_PATH=/path/to/fgj")
                 }
                 _ => {
-                    "To fix, either:\n  1. Install repoq (https://code.j4k.dev/j4k-oss/repoq)\n  2. Pass both --repo and --pr to skip checkout detection\n  3. Set PR_FEEDBACK_REPOQ_PATH=/path/to/repoq"
+                    "To fix, either:\n  1. Install repoq (https://code.j4k.dev/j4k-oss/repoq)\n  2. Pass both --repo and --pr to skip checkout detection\n  3. Set PR_FEEDBACK_REPOQ_PATH=/path/to/repoq".into()
                 }
             };
             bail!("Error: Required dependency '{name}' not found.\nLooked for: {binary}\n{remedy}");
@@ -106,7 +122,11 @@ fn run(name: &str, args: &[&str]) -> Result<(String, String)> {
             stderr.trim()
         };
         if !text.is_empty() {
-            bail!("{label} failed:\n{text}");
+            return Err(CommandFailure {
+                label,
+                diagnostic: text.to_owned(),
+            }
+            .into());
         }
         if let Some(code) = status.code() {
             bail!("{label} exited {code}");
@@ -180,7 +200,10 @@ fn detect(text: &str, stderr: &str) -> Result<String> {
 }
 pub fn viewer(host: &str) -> Result<String> {
     let name = fgj(&["auth", "user", "--hostname", host])?;
-    Ok(name.strip_suffix('\n').filter(|s|valid_login(s)).context("Error: installed fgj does not print the stored login with 'fgj auth user'; install the j4k build v0.6.1-j4k.4 or newer")?.to_owned())
+    let login = name.strip_suffix('\n').filter(|s| valid_login(s));
+    Ok(login.with_context(|| {
+        format!("Error: installed fgj does not print the stored login with 'fgj auth user'; install the j4k build {FGJ_MINIMUM} or newer")
+    })?.to_owned())
 }
 
 #[cfg(test)]

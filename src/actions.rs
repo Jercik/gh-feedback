@@ -1,8 +1,9 @@
+mod disposition;
 mod resolution;
 use crate::{
     forge::Forge,
     markers,
-    model::{self, FindingState, Inline, Status, User},
+    model::{self, Inline, PriorReply, ReplyRef, Status, User, ViewerState},
     service::{self, Kind},
     success,
 };
@@ -10,48 +11,41 @@ use anyhow::{Context, Result, bail, ensure};
 use resolution::{complete, resolver};
 use std::collections::HashMap;
 
-pub struct Reply {
-    pub id: u64,
-    pub url: String,
-    pub text: String,
-    pub created_at: String,
-}
-
 enum Source {
     Thread { comments: Vec<Inline>, index: usize },
     Review(User),
-    Comment(User),
+    Comment(Box<model::Issue>),
 }
-struct State {
-    current: Status,
-    reactions: Vec<String>,
-}
-pub struct Item {
-    pub id: u64,
+struct Item {
+    id: u64,
     source: Source,
-    state: Option<State>,
 }
-fn status(forge: &Forge, id: u64, inline: Option<&Inline>) -> Result<State> {
-    let viewer = forge.viewer()?;
-    let mut reactions = Vec::new();
-    for r in forge.reactions(id)? {
-        if r.user.login.as_deref() == Some(viewer) && !reactions.contains(&r.content) {
-            reactions.push(r.content);
-        }
+struct StatusTransition<'a> {
+    item: &'a Item,
+    forge: &'a Forge,
+    prior: ViewerState,
+}
+fn report_reply(reply: &ReplyRef) {
+    match reply.url() {
+        Some(url) => println!("{url}"),
+        None => eprintln!(
+            "Reply #{} exists, but Forgejo returned no URL. Do not post it again.",
+            reply.id
+        ),
     }
-    let finding = FindingState::from_reactions(
-        reactions.clone(),
-        inline.and_then(Inline::service_finding).is_some(),
-    );
-    Ok(State {
-        current: finding.status.unwrap(),
-        reactions,
-    })
 }
+
+fn reply_reference(reply: &ReplyRef) -> String {
+    match reply.url() {
+        Some(url) => format!("Reply URL: {url}"),
+        None => format!("Reply ID: {}", reply.id),
+    }
+}
+
 impl Item {
     fn detect(forge: &Forge, id: u64) -> Result<Self> {
         verbose!("Detecting item type for #{id}...");
-        let (_, reviews) = forge.reviews(forge.limit()?)?;
+        let (_, reviews) = forge.reviews()?;
         let missing = || {
             format!(
                 "Error: Could not find item #{id} in Forgejo PR #{}.",
@@ -62,7 +56,7 @@ impl Item {
             ensure!(!r.unpublished, missing());
             Source::Review(r.user.clone())
         } else if let Some(issue) = forge.issue(id)? {
-            Source::Comment(issue.user)
+            Source::Comment(Box::new(issue))
         } else {
             let comments = forge.published(&reviews)?;
             let mut ids = HashMap::new();
@@ -75,14 +69,9 @@ impl Item {
             return Ok(Self {
                 id: root,
                 source: Source::Thread { comments, index },
-                state: None,
             });
         };
-        Ok(Self {
-            id,
-            source,
-            state: None,
-        })
+        Ok(Self { id, source })
     }
     fn inline(&self) -> Option<&Inline> {
         match &self.source {
@@ -100,20 +89,22 @@ impl Item {
         let Some(comment) = self.inline() else {
             return Ok(None);
         };
-        let Some(id) = comment.native_review else {
+        let Some(finding) = &comment.service_finding else {
             return Ok(None);
         };
+        let id = comment.pull_request_review_id;
         let review = forge.review(id)?;
-        if !service::is_actions(review.user.id) || review.state == "PENDING" {
-            return Ok(None);
-        }
-        Ok(comment.service_finding())
+        ensure!(
+            review.id == id && review.is_published_actions_review(),
+            "Error: Could not confirm review #{id} as a published Actions review."
+        );
+        Ok(Some(finding.clone()))
     }
     fn found(&self) {
         let (kind, user) = match &self.source {
             Source::Thread { comments, index } => ("thread", &comments[*index].user),
             Source::Review(u) => ("review", u),
-            Source::Comment(u) => ("comment", u),
+            Source::Comment(comment) => ("comment", &comment.user),
         };
         verbose!("Found {kind} #{} by @{}", self.id, user.author());
         if let Some(c) = self.inline().filter(|c| !c.path.is_empty()) {
@@ -126,137 +117,157 @@ impl Item {
         }
         verbose!("");
     }
-    pub fn preview(&self, actions: &str, noun: &str, message: &str) {
+    fn preview(&self, actions: &str, noun: &str, message: &str) {
         self.found();
         verbose!(
             "{}:\n---\n{message}\n---\n\nActions: {actions}",
             capital(noun)
         );
     }
-    pub fn reply(&self, forge: &Forge, message: &str) -> Result<Reply> {
+    fn reply(&self, forge: &Forge, message: &str) -> Result<ReplyRef> {
         let (review, body) = if let Some(c) = self.inline()
             && let Some(review) = c.thread_review()
         {
             (Some(review), c.thread_body(message))
         } else {
-            let noun = match self.source {
-                Source::Thread { .. } => "review comment",
-                Source::Review(_) => "review",
-                Source::Comment(_) => "comment",
+            let subject = match self.source {
+                Source::Thread { .. } => markers::Subject::Inline,
+                Source::Review(_) => markers::Subject::Review,
+                Source::Comment(_) => markers::Subject::Comment,
             };
-            (None, markers::issue_body(noun, self.id, message))
+            (None, subject.reply(self.id, message))
         };
-        let (id, url) = forge.post_reply(review, body)?;
-        Ok(Reply {
-            id,
-            url,
-            text: message.to_owned(),
-            created_at: String::new(),
-        })
+        forge.post_reply(review, body)
     }
-    pub fn own_replies(&self, forge: &Forge) -> Result<Vec<Reply>> {
+    fn own_replies(&self, forge: &Forge) -> Result<Vec<PriorReply>> {
         let Source::Thread { comments, index } = &self.source else {
             bail!("Expected an inline finding");
         };
         if comments[*index].thread_review().is_some() {
             let mut ids = HashMap::new();
             model::inline_roots(comments.iter(), &mut ids);
-            let mut replies: Vec<_> = comments
+            return Ok(comments
                 .iter()
                 .filter(|c| c.id != self.id && ids.get(&c.id) == Some(&self.id))
-                .map(|c| Reply {
-                    id: c.id,
-                    url: c.html_url.clone().unwrap_or_default(),
+                .map(|c| PriorReply {
+                    reference: ReplyRef {
+                        id: c.id,
+                        url: c.html_url.clone(),
+                    },
                     text: markers::strip_thread(&c.body).to_owned(),
-                    created_at: c.created_at.clone().unwrap_or_default(),
+                    created_at: c.created_at.clone(),
                 })
-                .collect();
-            replies.sort_by_key(|r| r.id);
-            return Ok(replies);
+                .collect());
         }
         let viewer = forge.viewer()?;
         Ok(forge
             .issues()?
             .into_iter()
-            .filter(|c| {
-                c.user.login.as_deref() == Some(viewer) && markers::issue(&c.body) == Some(self.id)
-            })
-            .map(|c| Reply {
-                id: c.id,
-                url: c.html_url.unwrap_or_default(),
+            .filter(|c| c.reply_marker(viewer) == Some(self.id))
+            .map(|c| PriorReply {
+                reference: ReplyRef {
+                    id: c.id,
+                    url: c.html_url,
+                },
                 text: markers::strip_issue(&c.body).to_owned(),
-                created_at: c.created_at.unwrap_or_default(),
+                created_at: c.created_at,
             })
             .collect())
     }
-    fn prior(&self) -> Result<&State> {
-        self.state.as_ref().context("Current status was not read")
+    fn require_tracked(&self, forge: &Forge) -> Result<()> {
+        ensure!(
+            self.inline().is_none_or(|c| c.kind != model::Kind::Reply),
+            "Error: Inline reply #{} has no tracked finding. Use 'reply' to comment without changing status.",
+            self.id
+        );
+        let Source::Comment(comment) = &self.source else {
+            return Ok(());
+        };
+        let viewer = forge.viewer()?;
+        if comment.reply_marker(viewer).is_some() {
+            let (comments, _) = crate::snapshot::sweep(forge, viewer)?;
+            let id = self.id;
+            let ids = comments.item_ids()?;
+            let root = ids.get(&id).with_context(|| {
+                format!("Error: Comment #{id} disappeared while checking its reply target.")
+            })?;
+            ensure!(
+                *root == id,
+                "Error: Comment #{id} is a reply, not a tracked item. Change the status of #{root} instead."
+            );
+        }
+        Ok(())
     }
-    fn change(&self, forge: &Forge, outcome: Status) -> Result<()> {
-        let state = self.prior()?;
+
+    fn transition<'a>(&'a self, forge: &'a Forge) -> Result<StatusTransition<'a>> {
+        let prior = ViewerState::for_viewer(
+            forge.required_reactions(self.id)?,
+            forge.viewer()?,
+            self.inline(),
+        );
+        Ok(StatusTransition {
+            item: self,
+            forge,
+            prior,
+        })
+    }
+}
+impl StatusTransition<'_> {
+    fn require_open(&self) -> Result<()> {
+        if self.status().done() {
+            bail!(refusal(self.item.id, self.status()));
+        }
+        Ok(())
+    }
+
+    fn status(&self) -> Status {
+        self.prior.status
+    }
+    fn set_reactions(&self, outcome: Status) -> Result<()> {
         let new = outcome
             .reaction()
             .context("No reaction for pending status")?;
-        forge.react(self.id, new, true)?;
-        for old in state.replaced(new) {
-            forge.react(self.id, old, false)?;
+        self.forge.react(self.item.id, new, true)?;
+        for old in self.prior.replaced(new) {
+            self.forge.react(self.item.id, old, false)?;
         }
         Ok(())
     }
-    fn restore(&self, forge: &Forge) -> Result<()> {
-        let state = self.prior()?;
-        if !state.reactions.iter().any(|r| r == "rocket") {
-            forge.react(self.id, "rocket", false)?;
+    fn restore(&self) -> Result<()> {
+        let added = Status::ACK_REACTION;
+        if !self.prior.reactions.iter().any(|r| r == added) {
+            self.forge.react(self.item.id, added, false)?;
         }
-        for old in state.replaced("rocket") {
-            forge.react(self.id, old, true)?;
-        }
-        Ok(())
-    }
-    fn complete(&self, forge: &Forge, outcome: Status) -> Result<()> {
-        if self.inline().is_some() {
-            complete(forge, self.id, outcome)?;
+        for old in self.prior.replaced(added) {
+            self.forge.react(self.item.id, old, true)?;
         }
         Ok(())
     }
-    fn may_reopen(&self, forge: &Forge) -> Result<bool> {
-        Ok(self.owner().and_then(|u| u.login.as_deref()) == Some(forge.viewer()?))
-    }
-    fn start(&self, forge: &Forge) -> Result<()> {
-        if self.may_reopen(forge)? {
-            self.complete(forge, Status::InProgress)?;
+    fn complete(&self, outcome: Status) -> Result<()> {
+        if self.item.inline().is_some() {
+            complete(self.forge, self.item.id, outcome)?;
         }
-        self.change(forge, Status::InProgress)
+        Ok(())
     }
-    pub fn finish(&self, forge: &Forge, kind: Kind) -> Result<()> {
-        match kind {
-            Kind::Dismissed => {
-                self.change(forge, Status::Dismissed)?;
-                self.complete(forge, Status::Dismissed)
-            }
-            Kind::Reopened => self.start(forge),
+    fn may_reopen(&self) -> Result<bool> {
+        Ok(self.item.owner().and_then(|u| u.login.as_deref()) == Some(self.forge.viewer()?))
+    }
+    fn start(&self) -> Result<()> {
+        if self.may_reopen()? {
+            self.complete(Status::InProgress)?;
         }
+        self.set_reactions(Status::InProgress)
     }
-    fn acknowledge(&self, forge: &Forge) -> Result<()> {
-        if let Err(error) = self
-            .change(forge, Status::Acknowledged)
-            .and_then(|()| self.complete(forge, Status::Acknowledged))
-        {
-            if let Err(rollback) = self.restore(forge) {
+    fn acknowledge(&self) -> Result<()> {
+        if let Err(error) = ACK.apply(self) {
+            if let Err(rollback) = self.restore() {
                 eprintln!(
-                    "Warning: Could not restore prior reactions after completion failed: {rollback:#}"
+                    "Warning: Could not restore prior reactions after acknowledgement failed: {rollback:#}"
                 );
             }
             return Err(error);
         }
         Ok(())
-    }
-}
-impl State {
-    fn replaced<'a>(&'a self, new: &'a str) -> impl Iterator<Item = &'a str> {
-        self.reactions.iter().map(String::as_str).filter(move |r| {
-            *r != new && matches!(*r, "eyes" | "+1" | "-1" | "rocket" | "hooray" | "confused")
-        })
     }
 }
 fn capital(noun: &str) -> &'static str {
@@ -266,76 +277,153 @@ fn capital(noun: &str) -> &'static str {
         "Reply"
     }
 }
-fn refusal(id: u64, status: Status) -> String {
-    let hint = if status == Status::Dismissed {
-        "Use 'reopen' to reconsider the dismissal before changing status."
-    } else {
-        "Use 'start' first to re-open it before changing status."
-    };
+fn dismissed(id: u64) -> String {
     format!(
-        "Error: Item #{id} is already \"{}\". {hint}",
+        "Error: Item #{id} is dismissed with the review service. Use 'reopen {id} -m <why>' to reconsider it."
+    )
+}
+
+fn refusal(id: u64, status: Status) -> String {
+    if status == Status::Dismissed {
+        return dismissed(id);
+    }
+    format!(
+        "Error: Item #{id} is already \"{}\". Use 'start' first to re-open it before changing status.",
         status.as_str()
     )
 }
-fn dispose(forge: &Forge, mut item: Item, kind: Kind, message: &str, dry_run: bool) -> Result<()> {
-    let id = item.id;
-    let not_dismissed = || {
-        format!(
-            "Error: Item #{id} is not dismissed; 'reopen' reconsiders a dismissal. Use 'start' for other items."
-        )
-    };
-    let finding = item.service_finding(forge)?.with_context(|| match kind {
-        Kind::Dismissed => format!("Error: #{id} is not a review-service finding; use 'disagree'."),
-        Kind::Reopened => not_dismissed(),
-    })?;
-    let state = status(forge, id, item.inline())?;
-    let only_recorded = match (kind, state.current) {
-        (Kind::Dismissed, Status::Dismissed) => Some(format!(
-            "Error: Item #{id} is already \"dismissed\". Use 'reopen' to reconsider it."
-        )),
-        (Kind::Dismissed, s) if s.done() => bail!(refusal(id, s)),
-        (Kind::Reopened, Status::Dismissed) => None,
-        (Kind::Reopened, s) if s.done() => bail!(not_dismissed()),
-        (Kind::Reopened, _) => Some(not_dismissed()),
-        _ => None,
-    };
-    item.state = Some(state);
-    service::dispose(forge, &item, finding, kind, message, dry_run, only_recorded)
+pub const RESOLVE: &str = "for findings not from vercel, resolves the grouped inline conversation, if any, once all findings except those from vercel are agreed, acknowledged, or dismissed";
+pub use disposition::help as disposition_help;
+pub const START: &str = "reopen the conversation if you resolved it, then add eyes";
+
+enum Finish {
+    Start,
+    Settle(Status),
 }
-pub const RESOLVE: &str = "resolves its inline conversation, if any, once every item in it is agreed, acknowledged, or dismissed";
-pub const DISAGREE: &str = "reply + thumbs_down; leaves its inline conversation, if any, for the reviewer to settle, reopening it only if you resolved it";
-pub fn run(forge: &Forge, verb: &str, id: u64, message: &str, dry_run: bool) -> Result<()> {
-    let disposition = match verb {
-        "dismiss" => Some(Kind::Dismissed),
-        "reopen" => Some(Kind::Reopened),
-        _ => None,
-    };
-    if disposition.is_some() {
+
+const ACK: Finish = Finish::Settle(Status::Acknowledged);
+
+impl Finish {
+    fn preview(&self) -> String {
+        match self {
+            Self::Start => START.into(),
+            Self::Settle(status) => {
+                let reaction = status.reaction().expect("a settled status has a reaction");
+                format!("{reaction}; {RESOLVE}")
+            }
+        }
+    }
+
+    fn apply(&self, transition: &StatusTransition<'_>) -> Result<()> {
+        match self {
+            Self::Start => transition.start(),
+            Self::Settle(status) => {
+                transition.set_reactions(*status)?;
+                transition.complete(*status)
+            }
+        }
+    }
+}
+
+pub fn ack_preview() -> String {
+    ACK.preview()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Verb {
+    Start,
+    Ack,
+    Reply,
+    Respond(Response),
+    Disposition(Kind),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Response {
+    Agree,
+    Disagree,
+    Ask,
+}
+
+impl Response {
+    pub fn noun(self) -> &'static str {
+        match self {
+            Self::Ask => "question",
+            Self::Agree | Self::Disagree => "reply",
+        }
+    }
+    pub fn outcome(self) -> (Status, String) {
+        let (status, effect) = match self {
+            Self::Agree => (Status::Agreed, RESOLVE),
+            Self::Disagree => (
+                Status::Disagreed,
+                "leaves its inline conversation, if any, for the reviewer to settle, reopening it only if you resolved it",
+            ),
+            Self::Ask => (Status::AwaitingReply, "conversation resolution unchanged"),
+        };
+        let reaction = status.reaction().expect("a response has a reaction");
+        let actions = match self {
+            Self::Ask => format!("reply + {reaction}; {effect}"),
+            Self::Agree | Self::Disagree => format!("reply and {reaction} reaction; {effect}"),
+        };
+        (status, actions)
+    }
+}
+
+impl Verb {
+    pub const ALL: [Self; 8] = [
+        Self::Start,
+        Self::Respond(Response::Agree),
+        Self::Respond(Response::Disagree),
+        Self::Disposition(Kind::Dismissed),
+        Self::Disposition(Kind::Reopened),
+        Self::Respond(Response::Ask),
+        Self::Ack,
+        Self::Reply,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Ack => "ack",
+            Self::Reply => "reply",
+            Self::Respond(Response::Agree) => "agree",
+            Self::Respond(Response::Disagree) => "disagree",
+            Self::Respond(Response::Ask) => "ask",
+            Self::Disposition(kind) => disposition::plan(kind).name,
+        }
+    }
+}
+
+pub fn run(forge: &Forge, verb: Verb, id: u64, message: &str, dry_run: bool) -> Result<()> {
+    if let Verb::Disposition(_) = verb {
         service::rationale(message)?;
     }
-    let mut item = Item::detect(forge, id)?;
-    if let Some(kind) = disposition {
-        return dispose(forge, item, kind, message, dry_run);
-    }
-    if verb != "reply" {
-        let state = status(forge, item.id, item.inline())?;
-        if verb == "start" {
-            if state.current == Status::Dismissed && item.service_finding(forge)?.is_some() {
-                bail!(
-                    "Error: Item #{} is dismissed with the review service. Use 'reopen {} -m <why>' to reconsider it.",
-                    item.id,
-                    item.id
-                );
-            }
-        } else if state.current.done() {
-            bail!(refusal(item.id, state.current));
-        }
-        item.state = Some(state);
+    let item = Item::detect(forge, id)?;
+    if verb != Verb::Reply {
+        item.require_tracked(forge)?;
     }
     match verb {
-        "start" => {
+        Verb::Disposition(kind) => {
+            return disposition::dispose(forge, &item, kind, message, dry_run);
+        }
+        Verb::Reply => {
+            item.preview("reply (status unchanged)", "reply", message);
+            if !dry_run {
+                verbose!("Posting reply...");
+                let reply = item.reply(forge, message)?;
+                verbose!("{} Replied to #{id}.", success());
+                report_reply(&reply);
+            }
+        }
+        Verb::Start => {
+            let transition = item.transition(forge)?;
+            if transition.status() == Status::Dismissed {
+                bail!(dismissed(item.id));
+            }
             item.found();
-            if item.may_reopen(forge)? {
+            let reopen = transition.may_reopen()?;
+            if reopen {
                 verbose!("Actions: reopen + eyes reaction (in-progress)");
             } else {
                 verbose!("Action: add eyes reaction (in-progress)");
@@ -343,67 +431,65 @@ pub fn run(forge: &Forge, verb: &str, id: u64, message: &str, dry_run: bool) -> 
                     eprintln!("Note: reopen skipped - {}.", resolution::PRESERVED);
                 }
             }
+            if !dry_run {
+                if reopen {
+                    verbose!("Reopening...");
+                }
+                transition.start()?;
+                verbose!("{} Marked #{id} as in-progress.", success());
+            }
         }
-        "ack" => {
+        Verb::Ack => {
+            let transition = item.transition(forge)?;
+            transition.require_open()?;
             item.found();
-            verbose!("Actions: rocket; {RESOLVE}");
+            verbose!("Actions: {}", ack_preview());
+            if !dry_run {
+                verbose!("Updating reaction and completion state...");
+                transition.acknowledge()?;
+                verbose!("{} Acknowledged #{id}.", success());
+            }
         }
-        "reply" => item.preview("reply (status unchanged)", "reply", message),
-        "agree" => item.preview(&format!("reply + thumbs_up; {RESOLVE}"), "reply", message),
-        "disagree" => item.preview(DISAGREE, "reply", message),
-        "ask" => item.preview("reply + confused (item stays open)", "question", message),
-        _ => bail!("Unknown command {verb}"),
+        Verb::Respond(response) => {
+            let transition = item.transition(forge)?;
+            transition.require_open()?;
+            let (outcome, preview) = response.outcome();
+            let noun = response.noun();
+            item.preview(&preview, noun, message);
+            if !dry_run {
+                let name = verb.name();
+                verbose!("Posting {noun}...");
+                let reply = item.reply(forge, message)?;
+                verbose!("Adding reaction...");
+                if let Err(e) = transition.set_reactions(outcome) {
+                    bail!(
+                        "Warning: {} posted, but status update failed: {e:#}\nDo not repeat {name}; inspect the item in the forge and complete its missing status changes manually.\n{}",
+                        capital(noun),
+                        reply_reference(&reply)
+                    );
+                }
+                if outcome.done() {
+                    verbose!("Applying conversation policy...");
+                    if let Err(e) = transition.complete(outcome) {
+                        bail!(
+                            "Warning: Reply posted and status set to {}, but the conversation state for this outcome is unconfirmed: {e:#}\nDo not repeat {name}; inspect the item in the forge and retry only its expected conversation transition if needed.\n{}",
+                            outcome.as_str(),
+                            reply_reference(&reply)
+                        );
+                    }
+                }
+
+                if response == Response::Ask {
+                    verbose!("{} Asked for clarification on #{id}.", success());
+                } else {
+                    verbose!("{} Marked #{id} as {}.", success(), outcome.as_str());
+                }
+                report_reply(&reply);
+            }
+        }
     }
     if dry_run {
         eprintln!("Dry run: no changes made.");
-        return Ok(());
-    }
-    if verb == "start" {
-        if item.may_reopen(forge)? {
-            verbose!("Reopening...");
-        }
-        item.start(forge)?;
-        verbose!("{} Marked #{id} as in-progress.", success());
-    } else if verb == "ack" {
-        verbose!("Updating reaction and completion state...");
-        item.acknowledge(forge)?;
-        verbose!("{} Acknowledged #{id}.", success());
-    } else {
-        let noun = if verb == "ask" { "question" } else { "reply" };
-        verbose!("Posting {noun}...");
-        let reply = item.reply(forge, message)?;
-        let outcome = match verb {
-            "agree" => Some(Status::Agreed),
-            "disagree" => Some(Status::Disagreed),
-            "ask" => Some(Status::AwaitingReply),
-            _ => None,
-        };
-        if let Some(outcome) = outcome {
-            verbose!("Adding reaction...");
-            if let Err(e) = item.change(forge, outcome) {
-                bail!(
-                    "Warning: {} posted, but status update failed: {e:#}\nDo not repeat {verb}; inspect the item in the forge and complete its missing status changes manually.\nReply URL: {}",
-                    capital(noun),
-                    reply.url
-                );
-            }
-            if outcome.done() {
-                verbose!("Applying conversation policy...");
-                if let Err(e) = item.complete(forge, outcome) {
-                    bail!(
-                        "Warning: Reply posted and status set to {}, but the conversation state for this outcome is unconfirmed: {e:#}\nDo not repeat {verb}; inspect the item in the forge and retry only its expected conversation transition if needed.\nReply URL: {}",
-                        outcome.as_str(),
-                        reply.url
-                    );
-                }
-            }
-        }
-        match verb {
-            "ask" => verbose!("{} Asked for clarification on #{id}.", success()),
-            "reply" => verbose!("{} Replied to #{id}.", success()),
-            _ => verbose!("{} Marked #{id} as {verb}d.", success()),
-        }
-        println!("{}", reply.url);
     }
     Ok(())
 }

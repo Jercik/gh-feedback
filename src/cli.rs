@@ -1,8 +1,8 @@
 use crate::{
-    actions, display,
+    actions::{self, Response, Verb},
+    display,
     forge::Forge,
-    service::{self, Kind},
-    snapshot, tools,
+    service, snapshot, tools,
 };
 use anyhow::{Context, Result, bail, ensure};
 use clap::{
@@ -52,11 +52,54 @@ fn read(name: &'static str) -> Command {
 fn item(name: &'static str) -> Command {
     command(name).arg(Arg::new("id").required(true).help("The feedback item ID"))
 }
-fn write(name: &'static str) -> Command {
-    item(name).arg(flag("dry-run", 'n', "Preview without executing"))
+fn message(verb: Verb) -> Option<(&'static str, &'static str)> {
+    match verb {
+        Verb::Start | Verb::Ack => None,
+        Verb::Reply => Some(("reply", "Reply message")),
+        Verb::Disposition(_) => Some((
+            "reply",
+            "Reply message explaining why; recorded as the rationale",
+        )),
+        Verb::Respond(response) => Some((
+            response.noun(),
+            match response {
+                Response::Agree => "Reply message (e.g., commit SHA)",
+                Response::Disagree => "Reply message explaining why",
+                Response::Ask => "Question or clarification request",
+            },
+        )),
+    }
 }
-fn message(name: &'static str, help: &'static str) -> Command {
-    write(name)
+
+fn action(verb: Verb) -> Command {
+    let about = match verb {
+        Verb::Start => format!("Mark work in progress ({})", actions::START),
+        Verb::Respond(response) => {
+            let purpose = match response {
+                Response::Agree => "Mark feedback as agreed/fixed",
+                Response::Disagree => "Mark feedback as disagreed/won't fix",
+                Response::Ask => "Request clarification",
+            };
+            format!("{purpose} ({})", response.outcome().1)
+        }
+        Verb::Disposition(kind) => actions::disposition_help(kind),
+        Verb::Ack => format!(
+            "Acknowledge informational item ({})",
+            actions::ack_preview()
+        ),
+        Verb::Reply => {
+            "Reply to an item without changing its status (no reaction or resolution change)".into()
+        }
+    };
+    let command = item(verb.name()).about(about).arg(flag(
+        "dry-run",
+        'n',
+        "Skip writes; add --verbose to see the proposed changes",
+    ));
+    let Some((_, help)) = message(verb) else {
+        return command;
+    };
+    command
         .arg(value("message", "text", help).short('m'))
         .arg(
             value(
@@ -74,10 +117,9 @@ fn message(name: &'static str, help: &'static str) -> Command {
 }
 fn program() -> Command {
     let json = flag("json", 'j', "Output as JSON");
-    let reason = "Reply message explaining why; recorded as the rationale";
     Command::new("pr-feedback").about(env!("CARGO_PKG_DESCRIPTION")).version(env!("CARGO_PKG_VERSION"))
         .before_help("Requires: fgj (Forgejo CLI) for code.j4k.dev; git and repoq unless both --repo and --pr are given\nOverride paths: PR_FEEDBACK_GIT_PATH, PR_FEEDBACK_FGJ_PATH, PR_FEEDBACK_REPOQ_PATH\nForgejo API host: PR_FEEDBACK_FORGEJO_API_HOST")
-        .after_help(r#"Example workflow:
+        .after_help(r#"Independent command examples:
   $ pr-feedback summary
   $ pr-feedback summary --porcelain
   $ pr-feedback start 456
@@ -105,14 +147,7 @@ Unix pipeline examples:
         .subcommand(read("snapshot").about("Read complete PR feedback twice; JSON, exit 0 stable or 3 unstable"))
         .subcommand(command("review").about("Read the review service's facts for the PR's summary report; JSON"))
         .subcommand(item("detail").about("Fetch full content of a feedback item").arg(json))
-        .subcommand(write("start").about("Mark a feedback item as work-in-progress (adds eyes reaction)"))
-        .subcommand(message("agree","Reply message (e.g., commit SHA)").about(format!("Mark feedback as agreed/fixed (reply + thumbs_up; {})",actions::RESOLVE)))
-        .subcommand(message("disagree","Reply message explaining why").about(format!("Mark feedback as disagreed/won't fix ({})",actions::DISAGREE)))
-        .subcommand(message("dismiss",reason).about(format!("Reject a review-service finding until it is reopened ({})",Kind::Dismissed.actions())))
-        .subcommand(message("reopen",reason).about(format!("Reconsider a dismissed review-service finding ({})",Kind::Reopened.actions())))
-        .subcommand(message("ask","Question or clarification request").about("Request clarification (reply + confused, keeps open)"))
-        .subcommand(write("ack").about(format!("Acknowledge informational item (rocket; {})",actions::RESOLVE)))
-        .subcommand(message("reply","Reply message").about("Reply to an item without changing its status (no reaction or resolution change)"))
+        .subcommands(Verb::ALL.map(action))
 }
 
 fn interrupted() -> ! {
@@ -144,11 +179,12 @@ fn stdin(noun: &str) -> Result<String> {
         rustix::stdio::dup2_stdout(saved)?;
         result?
     } else {
-        io::read_to_string(io::stdin())?
-            .replace("\r\n", "\n")
-            .replace('\r', "\n")
+        return piped(&io::read_to_string(io::stdin())?, noun);
     };
     nonempty(&text, noun)
+}
+fn piped(text: &str, noun: &str) -> Result<String> {
+    nonempty(&text.replace("\r\n", "\n").replace('\r', "\n"), noun)
 }
 fn nonempty(text: &str, noun: &str) -> Result<String> {
     let text = crate::markers::trim_text(text);
@@ -267,20 +303,21 @@ pub fn run() -> Result<u8> {
                 tools::positive(raw).with_context(|| format!("Error: Invalid ID \"{raw}\"."))?;
             if verb == "detail" {
                 let forge = target()?;
-                let (comments, _) = snapshot::sweep(&forge, forge.viewer()?, forge.limit()?)?;
+                let (comments, _) = snapshot::sweep(&forge, forge.viewer()?)?;
                 println!(
                     "{}",
                     display::detail(&forge, &comments, id, args.get_flag("json"))?
                 );
             } else {
-                let noun = if verb == "ask" { "question" } else { "reply" };
-                let input = if matches!(verb, "start" | "ack") {
-                    None
-                } else {
-                    Some(Input::parse(args, noun)?)
-                };
+                let verb = Verb::ALL
+                    .into_iter()
+                    .find(|action| action.name() == verb)
+                    .with_context(|| format!("Unknown command {verb}"))?;
+                let input = message(verb)
+                    .map(|(noun, _)| Input::parse(args, noun).map(|input| (input, noun)))
+                    .transpose()?;
                 let forge = target()?;
-                let message = input.map(|src| src.read(noun)).transpose()?;
+                let message = input.map(|(src, noun)| src.read(noun)).transpose()?;
                 actions::run(
                     &forge,
                     verb,
@@ -297,6 +334,22 @@ pub fn run() -> Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn start_rejects_message_input() {
+        let error = program()
+            .try_get_matches_from(["pr-feedback", "start", "42", "--message", "text"])
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnknownArgument);
+    }
+
+    #[test]
+    fn ack_rejects_message_input() {
+        let error = program()
+            .try_get_matches_from(["pr-feedback", "ack", "42", "--message", "text"])
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnknownArgument);
+    }
+
     #[test]
     fn option_like_message_is_data_and_last_value_wins() -> Result<()> {
         let invocation = program().try_get_matches_from([
@@ -335,5 +388,13 @@ mod tests {
             "first\r\nsecond"
         );
         Ok(())
+    }
+
+    #[test]
+    fn pipes_normalize_line_ends_without_treating_control_bytes_as_keystrokes() {
+        assert_eq!(
+            super::piped("  a\r\nb\rtext\x03\0\r\n", "reply").unwrap(),
+            "a\nb\ntext\x03\0"
+        );
     }
 }

@@ -13,18 +13,20 @@ struct ReactionGroup {
     users: Vec<String>,
 }
 
-fn group(reactions: Vec<Reaction>) -> Vec<ReactionGroup> {
+fn group(viewer: &str, reactions: Vec<Reaction>) -> Vec<ReactionGroup> {
     let mut groups: Vec<ReactionGroup> = Vec::new();
     for reaction in reactions {
         let login = reaction.user.login.filter(|login| !login.is_empty());
+        let own = login.as_deref() == Some(viewer);
         if let Some(group) = groups.iter_mut().find(|r| r.content == reaction.content) {
             group.count += 1;
+            group.viewer_has_reacted |= own;
             group.users.extend(login);
         } else {
             groups.push(ReactionGroup {
                 content: reaction.content,
                 count: 1,
-                viewer_has_reacted: false,
+                viewer_has_reacted: own,
                 users: login.into_iter().collect(),
             });
         }
@@ -276,11 +278,14 @@ pub fn detail(forge: &Forge, comments: &Comments, id: u64, json: bool) -> Result
     };
     match &mut item {
         Detail::Review { reactions, .. } | Detail::Comment { reactions, .. } => {
-            *reactions = group(forge.reactions(id)?);
+            *reactions = group(forge.viewer()?, forge.reactions_or_empty_on_404(id)?);
         }
         Detail::Thread { comments, .. } => {
             for comment in comments {
-                comment.reactions = group(forge.reactions(comment.id)?);
+                comment.reactions = group(
+                    forge.viewer()?,
+                    forge.reactions_or_empty_on_404(comment.id)?,
+                );
             }
         }
     }
@@ -377,30 +382,33 @@ mod tests {
 
     #[test]
     fn reactions_preserve_first_seen_order_and_count_missing_users() {
-        let groups = group(vec![
-            Reaction {
-                content: "eyes".into(),
-                user: User::default(),
-            },
-            Reaction {
-                content: "+1".into(),
-                user: User {
-                    id: None,
-                    login: Some("reviewer".into()),
+        let groups = group(
+            "dev",
+            vec![
+                Reaction {
+                    content: "eyes".into(),
+                    user: User::default(),
                 },
-            },
-            Reaction {
-                content: "eyes".into(),
-                user: User {
-                    id: None,
-                    login: Some("dev".into()),
+                Reaction {
+                    content: "+1".into(),
+                    user: User {
+                        id: None,
+                        login: Some("reviewer".into()),
+                    },
                 },
-            },
-        ]);
+                Reaction {
+                    content: "eyes".into(),
+                    user: User {
+                        id: None,
+                        login: Some("dev".into()),
+                    },
+                },
+            ],
+        );
         assert_eq!(
             serde_json::to_value(groups).unwrap(),
             json!([
-                {"content":"eyes","count":2,"viewerHasReacted":false,"users":["dev"]},
+                {"content":"eyes","count":2,"viewerHasReacted":true,"users":["dev"]},
                 {"content":"+1","count":1,"viewerHasReacted":false,"users":["reviewer"]}
             ])
         );

@@ -41,7 +41,12 @@ fn measures_rationales_in_utf16_units_and_rejects_nul() {
 }
 
 pub(super) fn service(server: &MockServer) -> Service {
-    Service::new(server.base_url(), "fixture-capability".into())
+    Service::new(
+        "forge.test",
+        "owner/repo",
+        server.base_url(),
+        "fixture-capability".into(),
+    )
 }
 
 #[test]
@@ -88,22 +93,7 @@ fn skipped_review_retains_the_summary_without_fetching_facts() -> Result<()> {
 }
 
 #[test]
-fn a_failed_write_after_a_reply_reports_the_url_and_how_to_resume() {
-    let warning = partial_failure(
-        "Reply posted (https://forge.test/#501)",
-        anyhow!("Review service POST /v1/claims/C1/dispositions failed (503)"),
-        Kind::Reopened,
-        301,
-        Some("https://forge.test/#501"),
-    );
-    assert_eq!(
-        warning.to_string(),
-        "Warning: Reply posted (https://forge.test/#501), but a later step failed: Review service POST /v1/claims/C1/dispositions failed (503)\nRerun 'reopen 301' with the same message: it is safe and completes the missing steps.\nReply URL: https://forge.test/#501"
-    );
-}
-
-#[test]
-fn newest_sealed_pass_and_complete_destination_lists() {
+fn coverage_uses_the_last_dispatch_not_the_last_seal_time() {
     let server = MockServer::start();
     server.mock(|when, then| {
         when.method(GET)
@@ -112,6 +102,7 @@ fn newest_sealed_pass_and_complete_destination_lists() {
             .header("accept", "application/json");
         then.json_body(json!({"passes": [
             {"id": "OLD", "sealed_at": null},
+            {"id": "EARLIER", "sealed_at": "2026-11-10T05:40:00Z"},
             {"id": "NEW", "sealed_at": "2026-11-10T05:36:45.478Z", "extra": true}
         ]}));
     });

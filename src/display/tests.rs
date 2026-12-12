@@ -179,7 +179,7 @@ fn unstable_summary_reports_recovery_instead_of_partial_results() {
         summary(&snapshot, false, true, false)
             .unwrap_err()
             .to_string(),
-        "Feedback changed between complete passes; rerun summary or inspect snapshot (exit 3)."
+        "Feedback changed between complete passes; rerun summary or inspect snapshot."
     );
 }
 

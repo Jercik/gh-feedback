@@ -7,13 +7,13 @@ mod tests;
 
 use std::sync::LazyLock;
 
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, ensure};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::actions::Item;
 use crate::forge::Forge;
+use crate::model::{PriorReply, ReplyRef};
 use client::Service;
 
 const ULID: &str = "[0-9A-HJKMNP-TV-Z]{26}";
@@ -22,7 +22,7 @@ pub fn is_actions(user_id: Option<i64>) -> bool {
     user_id == Some(-2)
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone)]
 pub struct Finding {
     claim_id: String,
     review_id: String,
@@ -70,7 +70,7 @@ pub fn review(forge: &Forge) -> Result<Value> {
 pub fn rationale(message: &str) -> Result<()> {
     ensure!(
         !message.is_empty() && message.encode_utf16().count() <= 16_384 && !message.contains('\0'),
-        "Error: The message becomes the disposition rationale and must contain 1-16384 characters without NUL."
+        "Error: The message becomes the disposition rationale and must contain 1-16384 UTF-16 code units without NUL."
     );
     Ok(())
 }
@@ -82,115 +82,121 @@ pub enum Kind {
     Reopened,
 }
 
-impl Kind {
-    pub fn actions(self) -> &'static str {
+pub enum Receipt {
+    Posted(ReplyRef),
+    Recorded(ReplyRef),
+    AlreadyRecorded,
+}
+
+impl Receipt {
+    pub fn reply(&self) -> Option<&ReplyRef> {
         match self {
-            Self::Dismissed => {
-                "reply + hooray, records the dismissal with the review service; resolves its inline conversation once every other item in it is settled"
-            }
-            Self::Reopened => {
-                "reply, records the reopening with the review service, then eyes; reopens its conversation if you resolved it"
-            }
+            Self::Posted(reply) | Self::Recorded(reply) => Some(reply),
+            Self::AlreadyRecorded => None,
         }
     }
 
-    fn name(self) -> &'static str {
-        match self {
-            Self::Dismissed => "dismiss",
-            Self::Reopened => "reopen",
-        }
-    }
-
-    fn outcome(self) -> &'static str {
-        match self {
-            Self::Dismissed => "dismissed",
-            Self::Reopened => "reopened",
+    pub fn failure(self, error: anyhow::Error) -> Failure {
+        Failure {
+            receipt: self,
+            error,
         }
     }
 }
 
-fn partial_failure(
-    landed: &str,
-    error: anyhow::Error,
-    kind: Kind,
-    id: u64,
-    url: Option<&str>,
-) -> anyhow::Error {
-    let mut warning = format!("Warning: {landed}, but a later step failed: {error:#}");
-    if !error.is::<disposition::Conflict>() {
-        warning.push_str(&format!(
-            "\nRerun '{} {id}' with the same message: it is safe and completes the missing steps.",
-            kind.name()
-        ));
-    }
-    if let Some(url) = url {
-        warning.push_str(&format!("\nReply URL: {url}"));
-    }
-    anyhow!(warning)
+pub struct Failure {
+    pub receipt: Receipt,
+    pub error: anyhow::Error,
 }
 
-pub fn dispose(
-    forge: &Forge,
-    item: &Item,
+#[derive(Debug, PartialEq, Eq)]
+pub enum Recovery {
+    InspectClaim,
+    RetryMayPost,
+    ResumeRecorded,
+}
+
+impl Failure {
+    pub fn recovery(&self) -> Recovery {
+        if self.error.is::<disposition::Conflict>() {
+            return Recovery::InspectClaim;
+        }
+        match self.receipt {
+            Receipt::Posted(_) => Recovery::RetryMayPost,
+            Receipt::Recorded(_) | Receipt::AlreadyRecorded => Recovery::ResumeRecorded,
+        }
+    }
+}
+
+pub enum Decision<'a> {
+    Recorded(Receipt),
+    Pending(Box<Pending<'a>>),
+}
+
+pub struct Pending<'a> {
+    service: Service,
     finding: Finding,
+    cutoff: Option<String>,
     kind: Kind,
-    message: &str,
-    dry_run: bool,
-    refusal: Option<String>,
-) -> Result<()> {
-    let service = Service::connect(&forge.host, &forge.slug)?;
-    let current = service.current(&forge.host, &forge.slug, &finding)?;
-    let recorded = current
-        .as_ref()
-        .is_some_and(|decision| decision.matches(kind, message));
-    if !recorded && let Some(reason) = refusal {
-        return Err(anyhow!(reason));
+    message: &'a str,
+    pr: u64,
+}
+
+impl<'a> Decision<'a> {
+    pub fn read(forge: &Forge, finding: Finding, kind: Kind, message: &'a str) -> Result<Self> {
+        let service = Service::connect(&forge.host, &forge.slug)?;
+        Self::check(service, forge.pr, finding, kind, message)
     }
 
-    item.preview(kind.actions(), "reply", message);
-    if dry_run {
-        eprintln!("Dry run: no changes made.");
-        return Ok(());
-    }
+    fn check(
+        service: Service,
+        pr: u64,
+        finding: Finding,
+        kind: Kind,
+        message: &'a str,
+    ) -> Result<Self> {
+        let current = service.current(&finding)?;
 
-    let reply = if recorded {
-        None
-    } else {
-        let cutoff = current
+        if current
             .as_ref()
-            .map(|decision| decision.created_at.as_str());
-        let reusable = disposition::reusable(item.own_replies(forge)?, message, cutoff);
-        Some(if let Some(reply) = reusable {
-            crate::verbose!("Reusing the earlier reply...");
-            reply
-        } else {
-            crate::verbose!("Posting reply...");
-            item.reply(forge, message)?
-        })
-    };
-    let outcome = kind.outcome();
-    let url = reply.as_ref().map(|reply| reply.url.as_str());
-    let landed = if let Some(reply) = &reply {
-        crate::verbose!("Recording {outcome} with the review service...");
-        let key = disposition::key(&forge.host, &forge.slug, forge.pr, reply.id);
-        let posted = format!("Reply posted ({})", reply.url);
-        let stored = service
-            .record(&finding.claim_id, &key, kind, message)
-            .map_err(|error| partial_failure(&posted, error, kind, item.id, url))?;
-        let recorded = format!("{posted} and {outcome} recorded with the review service");
-        service
-            .confirm(stored, &finding, kind, message)
-            .map_err(|error| partial_failure(&recorded, error, kind, item.id, url))?;
-        recorded
-    } else {
-        format!("The {outcome} disposition is already recorded with the review service")
-    };
-    crate::verbose!("Finishing the item...");
-    item.finish(forge, kind)
-        .map_err(|error| partial_failure(&landed, error, kind, item.id, url))?;
-    crate::verbose!("{} {kind:?} #{}.", crate::success(), item.id);
-    if let Some(url) = url {
-        println!("{url}");
+            .is_some_and(|decision| decision.matches(kind, message))
+        {
+            return Ok(Self::Recorded(Receipt::AlreadyRecorded));
+        }
+        Ok(Self::Pending(Box::new(Pending {
+            service,
+            finding,
+            cutoff: current.map(|d| d.created_at),
+            kind,
+            message,
+            pr,
+        })))
     }
-    Ok(())
+}
+
+impl Pending<'_> {
+    pub fn reusable(&self, replies: Vec<PriorReply>) -> Option<ReplyRef> {
+        disposition::reusable(replies, self.message, self.cutoff.as_deref())
+    }
+
+    pub fn record(self, reply: ReplyRef) -> Result<Receipt, Failure> {
+        let Self {
+            service,
+            finding,
+            kind,
+            message,
+            pr,
+            ..
+        } = self;
+        let key = disposition::key(&service.host, &service.slug, pr, reply.id);
+        let stored = match service.record(&finding.claim_id, &key, kind, message) {
+            Ok(stored) => stored,
+            Err(error) => return Err(Receipt::Posted(reply).failure(error)),
+        };
+        let recorded = Receipt::Recorded(reply);
+        if let Err(error) = service.confirm(&stored, &finding) {
+            return Err(recorded.failure(error));
+        }
+        Ok(recorded)
+    }
 }

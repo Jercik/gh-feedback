@@ -32,7 +32,7 @@ fn stamp(body: &str) -> Option<Stamp<'_>> {
         ))
         .unwrap()
     });
-    let (_, [review_id, head]) = STAMP.captures(body.split('\n').nth(1)?)?.extract();
+    let (_, [review_id, head]) = STAMP.captures(body.lines().nth(1)?)?.extract();
     Some(Stamp { review_id, head })
 }
 
@@ -187,6 +187,11 @@ mod tests {
                 updated_at: Some("2026-11-10T05:36:22Z".into()),
                 ..issue(4, -2, body)
             },
+            issue(
+                10,
+                -2,
+                &body.replace("01M71ZA6QAKR3HA7G41W0553BN", "01M71ZA6QAKR3HA7G41W0553BP"),
+            ),
         ];
         assert_eq!(
             json!(summary(&issues)),
@@ -195,6 +200,14 @@ mod tests {
                 "stamp":{"reviewId":"01M71ZA6QAKR3HA7G41W0553BN","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
             })
         );
+    }
+
+    #[test]
+    fn reads_the_second_line_of_a_crlf_report() {
+        let body = "<!-- review:summary -->\r\n**Review** `01M71ZA6QAKR3HA7G41W0553BN` — head `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`\r\n\r\nReport";
+        let found = stamp(body).unwrap();
+        assert_eq!(found.review_id, "01M71ZA6QAKR3HA7G41W0553BN");
+        assert_eq!(found.head, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     }
 
     #[test]

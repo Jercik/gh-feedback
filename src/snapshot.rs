@@ -1,6 +1,9 @@
 use crate::{
     forge::Forge,
-    model::{Comments, Conversation, FindingState, Inline, Issues, Kind, Pull, Reviews, Snapshot},
+    model::{
+        Comments, Conversation, FindingState, Inline, Issues, Kind, Pull, Reviews, Snapshot,
+        ViewerState,
+    },
 };
 use anyhow::Result;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -44,16 +47,16 @@ fn conversations(comments: Vec<Inline>) -> Vec<Conversation> {
     });
     result
 }
-pub fn sweep(forge: &Forge, viewer: &str, limit: u64) -> Result<(Comments, Vec<String>)> {
+pub fn sweep(forge: &Forge, viewer: &str) -> Result<(Comments, Vec<String>)> {
     let mut diagnostics = Vec::new();
-    let (total_count, records) = forge.reviews(limit)?;
+    let (total_count, records) = forge.reviews()?;
     let records: BTreeMap<_, _> = records.into_iter().map(|r| (r.id, r)).collect();
     let distinct_count = records.len();
     let count_gap = total_count as i64 - distinct_count as i64;
     let mut published = Vec::new();
     let mut unpublished = Vec::new();
     for r in records.values() {
-        let inline = forge.inline(r.id, viewer)?;
+        let inline = forge.inline(r, viewer)?;
         if r.unpublished {
             unpublished.extend(inline);
         } else {
@@ -75,7 +78,7 @@ pub fn sweep(forge: &Forge, viewer: &str, limit: u64) -> Result<(Comments, Vec<S
         }
     }
     if count_gap > 0 {
-        diagnostics.push(format!("reviews: X-Total-Count {total_count} vs {distinct_count} distinct visible — a gap of {count_gap} is another user's unpublished draft"));
+        diagnostics.push(format!("reviews: X-Total-Count {total_count} vs {distinct_count} distinct visible — a gap of {count_gap} may reflect other users' unpublished drafts"));
     } else if count_gap < 0 {
         diagnostics.push(format!("reviews: {distinct_count} distinct visible exceed X-Total-Count {total_count} — the list moved mid-fetch"));
     }
@@ -98,31 +101,19 @@ pub fn sweep(forge: &Forge, viewer: &str, limit: u64) -> Result<(Comments, Vec<S
     comments.classify(viewer);
     Ok((comments, diagnostics))
 }
-fn pass(
-    forge: &Forge,
-    viewer: &str,
-    limit: u64,
-    pass: usize,
-) -> Result<(Pull, Comments, Vec<String>)> {
+fn pass(forge: &Forge, viewer: &str, pass: usize) -> Result<(Pull, Comments, Vec<String>)> {
     let pull = forge.pull()?;
-    let (mut comments, diagnostics) = sweep(forge, viewer, limit)?;
+    let (mut comments, diagnostics) = sweep(forge, viewer)?;
     verbose!(
         "pass {pass}: reviews complete (X-Total-Count {})",
         comments.reviews.total_count
     );
-    let finding = |id, dismissible| -> Result<FindingState> {
-        let mut contents: Vec<_> = forge
-            .snapshot_reactions(id)?
-            .into_iter()
-            .filter(|r| r.user.login.as_deref() == Some(viewer))
-            .map(|r| r.content)
-            .collect();
-        contents.sort();
-        Ok(FindingState::from_reactions(contents, dismissible))
+    let finding = |id, inline: Option<&Inline>| -> Result<FindingState> {
+        Ok(ViewerState::for_viewer(forge.required_reactions(id)?, viewer, inline).into())
     };
     for r in &mut comments.reviews.records {
         if let Some(id) = r.backing_comment_id {
-            r.finding = finding(id, false)?;
+            r.finding = finding(id, None)?;
         }
     }
     for c in comments
@@ -131,12 +122,12 @@ fn pass(
         .flat_map(|group| &mut group.comments)
     {
         if c.kind == Kind::Finding {
-            c.finding = finding(c.id, c.service_finding().is_some())?;
+            c.finding = finding(c.id, Some(c))?;
         }
     }
     for c in &mut comments.issue_comments.records {
         if c.kind == Kind::Finding {
-            c.finding = finding(c.id, false)?;
+            c.finding = finding(c.id, None)?;
         }
     }
     verbose!(
@@ -164,8 +155,8 @@ pub fn snapshot(forge: &Forge, requested: Option<&str>) -> Result<Snapshot> {
         None => forge.viewer()?,
     };
     let limit = forge.limit()?;
-    let (first_pull, first, _) = pass(forge, viewer, limit, 1)?;
-    let (pull, comments, mut diagnostics) = pass(forge, viewer, limit, 2)?;
+    let (first_pull, first, _) = pass(forge, viewer, 1)?;
+    let (pull, comments, mut diagnostics) = pass(forge, viewer, 2)?;
     let stable =
         pull == first_pull && serde_json::to_value(&comments)? == serde_json::to_value(first)?;
     if !stable {

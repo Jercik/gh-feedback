@@ -1,11 +1,34 @@
-use crate::model::Inline;
+use crate::model::{Inline, ReviewLine};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
+#[derive(Clone, Copy)]
+pub enum Subject {
+    Inline,
+    Review,
+    Comment,
+}
+impl Subject {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Inline => "review comment",
+            Self::Review => "review",
+            Self::Comment => "comment",
+        }
+    }
+    pub fn reply(self, id: u64, message: &str) -> Value {
+        json!({"body":format!("> Replying to {} #{id}\n\n{message}",self.label())})
+    }
+}
 static ISSUE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^> Replying to (?:review comment|comment|review) #([0-9]+)(?:(?:\r?\n)+|$)")
-        .unwrap()
+    let labels = [Subject::Inline, Subject::Review, Subject::Comment]
+        .map(Subject::label)
+        .join("|");
+    Regex::new(&format!(
+        r"^> Replying to (?:{labels}) #([0-9]+)(?:(?:\r?\n)+|$)"
+    ))
+    .unwrap()
 });
 static THREAD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^<!-- gh-feedback:reply-to:([0-9]+) -->").unwrap());
@@ -37,21 +60,17 @@ pub fn strip_thread(body: &str) -> &str {
 pub fn trim_text(text: &str) -> &str {
     text.trim_matches(|c: char| c == '\u{feff}' || c.is_whitespace() && c != '\u{85}')
 }
-pub fn issue_body(noun: &str, id: u64, message: &str) -> Value {
-    json!({"body":format!("> Replying to {noun} #{id}\n\n{message}")})
-}
-
 impl Inline {
     pub fn thread_review(&self) -> Option<u64> {
         self.native_review
-            .filter(|_| self.position > 0 || self.original_position > 0)
+            .filter(|_| !self.path.is_empty() && self.review_line().is_some())
     }
     pub fn thread_body(&self, message: &str) -> Value {
         let mut data = json!({"body":format!("<!-- gh-feedback:reply-to:{} -->\n\n{message}",self.id),"path":self.path});
-        if self.position > 0 {
-            data["new_position"] = self.position.into()
-        } else if self.original_position > 0 {
-            data["old_position"] = self.original_position.into()
+        match self.review_line() {
+            Some(ReviewLine::New(line)) => data["new_position"] = line.into(),
+            Some(ReviewLine::Old(line)) => data["old_position"] = line.into(),
+            None => {}
         }
         if self.extra_lines_count > 0 {
             data["extra_lines_count"] = self.extra_lines_count.into()
@@ -63,6 +82,18 @@ impl Inline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn published_reply_headers_round_trip() {
+        let review = Subject::Review.reply(7, "Thanks");
+        let inline = Subject::Inline.reply(8, "Done");
+        let comment = Subject::Comment.reply(9, "Agreed");
+        assert_eq!(review["body"], "> Replying to review #7\n\nThanks");
+        assert_eq!(inline["body"], "> Replying to review comment #8\n\nDone");
+        assert_eq!(comment["body"], "> Replying to comment #9\n\nAgreed");
+        assert_eq!(issue(review["body"].as_str().unwrap()), Some(7));
+        assert_eq!(issue(inline["body"].as_str().unwrap()), Some(8));
+        assert_eq!(issue(comment["body"].as_str().unwrap()), Some(9));
+    }
     #[test]
     fn inline_marker_is_anchored_and_preserves_indentation() {
         assert_eq!(

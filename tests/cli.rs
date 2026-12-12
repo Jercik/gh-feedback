@@ -82,7 +82,7 @@ fn empty_message_does_not_fall_back_to_interactive_input() -> Result<()> {
 }
 
 #[test]
-fn explicit_stdin_overrides_message_and_preserves_control_bytes() -> Result<()> {
+fn explicit_stdin_overrides_message_and_passes_nul_to_validation() -> Result<()> {
     let cli = Cli::new()?;
     let mut child = cli
         .command(&["dismiss", "401", "-f", "-", "-m", "ignored"])
@@ -91,7 +91,7 @@ fn explicit_stdin_overrides_message_and_preserves_control_bytes() -> Result<()> 
         .spawn()?;
     child.stdin.take().unwrap().write_all(b"text\x03\0\r\n")?;
     let error = failure(finish(child)?)?;
-    assert!(error.contains("rationale and must contain 1-16384 characters without NUL."));
+    assert!(error.contains("rationale and must contain 1-16384 UTF-16 code units without NUL."));
     assert!(!error.contains("Enter your reply"));
     Ok(())
 }
@@ -249,7 +249,7 @@ fn terminal_transcript(mut master: File, keys: &[u8]) -> Result<String> {
             Err(e) => return Err(e.into()),
             Ok(_) => {}
         }
-        // Drain output while the child restores terminal settings with TCSADRAIN.
+        // On macOS, unread redraws can block terminal restoration in TCSADRAIN.
         match master.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => data.extend_from_slice(&buf[..n]),

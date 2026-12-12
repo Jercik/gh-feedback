@@ -32,16 +32,25 @@ impl Status {
     pub fn settled(self) -> bool {
         matches!(self, Self::Agreed | Self::Acknowledged | Self::Dismissed)
     }
+    pub const ACK_REACTION: &str = "rocket";
+    const REACTIONS: [(Self, &'static str); 6] = [
+        (Self::InProgress, "eyes"),
+        (Self::AwaitingReply, "confused"),
+        (Self::Agreed, "+1"),
+        (Self::Disagreed, "-1"),
+        (Self::Acknowledged, Self::ACK_REACTION),
+        (Self::Dismissed, "hooray"),
+    ];
     pub fn reaction(self) -> Option<&'static str> {
-        Some(match self {
-            Self::Pending => return None,
-            Self::InProgress => "eyes",
-            Self::AwaitingReply => "confused",
-            Self::Agreed => "+1",
-            Self::Disagreed => "-1",
-            Self::Acknowledged => "rocket",
-            Self::Dismissed => "hooray",
-        })
+        Self::REACTIONS
+            .iter()
+            .find(|(status, _)| *status == self)
+            .map(|(_, name)| *name)
+    }
+    pub fn owns_reaction(name: &str) -> bool {
+        Self::REACTIONS
+            .iter()
+            .any(|(_, candidate)| name == *candidate)
     }
 }
 
@@ -67,6 +76,23 @@ pub fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(
 ) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
+pub struct ReplyRef {
+    pub id: u64,
+    pub url: Option<String>,
+}
+
+impl ReplyRef {
+    pub fn url(&self) -> Option<&str> {
+        self.url.as_deref().filter(|url| !url.trim().is_empty())
+    }
+}
+
+pub struct PriorReply {
+    pub reference: ReplyRef,
+    pub text: String,
+    pub created_at: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Reaction {
     pub content: String,
@@ -165,17 +191,30 @@ pub struct Inline {
     pub native_line: Option<i64>,
     #[serde(skip)]
     pub native_review: Option<u64>,
+    #[serde(skip)]
+    pub service_finding: Option<crate::service::Finding>,
+}
+pub enum ReviewLine {
+    New(i64),
+    Old(i64),
+}
+impl ReviewLine {
+    fn select(position: i64, original: i64) -> Option<Self> {
+        if position > 0 {
+            Some(Self::New(position))
+        } else if original > 0 {
+            Some(Self::Old(original))
+        } else {
+            None
+        }
+    }
 }
 impl Inline {
+    pub fn review_line(&self) -> Option<ReviewLine> {
+        ReviewLine::select(self.position, self.original_position)
+    }
     pub fn file_line(&self) -> Option<i64> {
-        let start = if self.position > 0 {
-            self.position
-        } else {
-            self.original_position
-        };
-        if start <= 0 {
-            return None;
-        }
+        let (ReviewLine::New(start) | ReviewLine::Old(start)) = self.review_line()?;
         let line = (start + self.extra_lines_count).abs();
         (line != 0).then_some(line)
     }
@@ -294,13 +333,56 @@ pub struct Snapshot {
     pub pull: Pull,
 }
 
+pub struct ViewerState {
+    pub status: Status,
+    pub reactions: Vec<String>,
+    conflicting_final_reactions: bool,
+}
+
+impl From<ViewerState> for FindingState {
+    fn from(feedback: ViewerState) -> Self {
+        Self {
+            status: Some(feedback.status),
+            viewer_reactions: Some(feedback.reactions),
+            conflicting_final_reactions: feedback.conflicting_final_reactions,
+        }
+    }
+}
+
 impl FindingState {
-    pub fn from_reactions(contents: Vec<String>, dismissible: bool) -> Self {
+    pub fn summary_status(&self) -> Status {
+        self.status.unwrap_or(Status::Pending)
+    }
+}
+
+impl ViewerState {
+    pub fn replaced(&self, new: &str) -> std::collections::BTreeSet<&str> {
+        self.reactions
+            .iter()
+            .map(String::as_str)
+            .filter(|r| *r != new && Status::owns_reaction(r))
+            .collect()
+    }
+
+    pub fn for_viewer(reactions: Vec<Reaction>, viewer: &str, inline: Option<&Inline>) -> Self {
+        let mut contents: Vec<_> = reactions
+            .into_iter()
+            .filter(|r| r.user.login.as_deref() == Some(viewer))
+            .map(|r| r.content)
+            .collect();
+        contents.sort();
+        Self::from_reactions(
+            contents,
+            inline.is_some_and(|c| c.service_finding.is_some()),
+        )
+    }
+    fn from_reactions(contents: Vec<String>, dismissible: bool) -> Self {
         use Status::*;
         let has = |s: Status| contents.iter().any(|r| Some(r.as_str()) == s.reaction());
-        let mut finals = [Agreed, Disagreed, Acknowledged, Dismissed]
+        let mut finals = Status::REACTIONS
             .into_iter()
-            .filter(|s| (*s != Dismissed || dismissible) && has(*s));
+            .map(|(status, _)| status)
+            .filter(|s| s.done() && (*s != Dismissed || dismissible) && has(*s));
         let status = finals.next().unwrap_or_else(|| {
             if has(AwaitingReply) {
                 AwaitingReply
@@ -312,14 +394,18 @@ impl FindingState {
         });
         let conflict = finals.next().is_some();
         Self {
-            viewer_reactions: Some(contents),
-            status: Some(if conflict { InProgress } else { status }),
+            reactions: contents,
+            status: if conflict { InProgress } else { status },
             conflicting_final_reactions: conflict,
         }
     }
 }
 
 impl Review {
+    pub fn is_published_actions_review(&self) -> bool {
+        self.state != "PENDING" && crate::service::is_actions(self.user.id)
+    }
+
     pub fn normalize(&mut self) {
         self.unpublished = self.state == "PENDING";
         if !self.unpublished {
@@ -354,7 +440,7 @@ pub struct RawInline {
     resolver: Option<User>,
 }
 impl RawInline {
-    pub fn normalize(self, review: u64, viewer: &str) -> Inline {
+    pub fn normalize(self, review: &Review, viewer: &str) -> Inline {
         let position = i64::from(self.position.unwrap_or_default());
         let original_position = i64::from(self.original_position.unwrap_or_default());
         let extra_lines_count = i64::from(self.extra_lines_count.unwrap_or_default());
@@ -370,21 +456,28 @@ impl RawInline {
         } else {
             original_position
         } + extra_lines_count;
-        let native_line = if position > 0 {
-            Some(position + extra_lines_count)
-        } else if original_position > 0 {
-            Some(-(original_position + extra_lines_count))
-        } else if self.position == Some(0) && self.original_position == Some(0) {
-            Some(extra_lines_count)
-        } else {
-            None
+        let native_line = match ReviewLine::select(position, original_position) {
+            Some(ReviewLine::New(start)) => Some(start + extra_lines_count),
+            Some(ReviewLine::Old(start)) => Some(-(start + extra_lines_count)),
+            None if self.position == Some(0) && self.original_position == Some(0) => {
+                Some(extra_lines_count)
+            }
+            None => None,
         };
         let reply_to = if self.user.login.as_deref() == Some(viewer) {
             crate::markers::thread(&self.body)
         } else {
             None
         };
+        let service_finding = if self.pull_request_review_id == Some(review.id)
+            && review.is_published_actions_review()
+        {
+            crate::service::parse_finding(self.user.id, &self.path, &self.body)
+        } else {
+            None
+        };
         Inline {
+            service_finding,
             id: self.id,
             kind: if reply_to.is_some() {
                 Kind::Reply
@@ -401,7 +494,7 @@ impl RawInline {
             extra_lines_count,
             side,
             display_line,
-            pull_request_review_id: self.pull_request_review_id.unwrap_or(review),
+            pull_request_review_id: self.pull_request_review_id.unwrap_or(review.id),
             html_url: self.html_url,
             resolver: self.resolver,
             finding: FindingState::default(),
@@ -427,9 +520,6 @@ impl Inline {
             self.id,
         )
     }
-    pub fn service_finding(&self) -> Option<crate::service::Finding> {
-        crate::service::parse_finding(self.user.id, &self.path, &self.body)
-    }
 }
 pub fn inline_roots<'a>(comments: impl Iterator<Item = &'a Inline>, ids: &mut HashMap<u64, u64>) {
     let mut sorted: Vec<_> = comments.collect();
@@ -442,6 +532,16 @@ pub fn inline_roots<'a>(comments: impl Iterator<Item = &'a Inline>, ids: &mut Ha
         }
     }
 }
+impl Issue {
+    pub fn reply_marker(&self, viewer: &str) -> Option<u64> {
+        if self.user.login.as_deref() == Some(viewer) {
+            crate::markers::issue(&self.body)
+        } else {
+            None
+        }
+    }
+}
+
 impl Comments {
     fn review_ids(&self) -> HashMap<u64, u64> {
         let mut ids = self
@@ -474,10 +574,7 @@ impl Comments {
             while settled.insert(current) {
                 visiting.insert(current);
                 let comment = &mut comments[current];
-                if comment.user.login.as_deref() != Some(viewer) {
-                    break;
-                }
-                let Some(parent) = crate::markers::issue(&comment.body) else {
+                let Some(parent) = comment.reply_marker(viewer) else {
                     break;
                 };
                 let target = positions.get(&parent);

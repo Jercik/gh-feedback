@@ -87,6 +87,8 @@ impl Service {
             _ => bail!("REVIEW_SERVICE_URL and REVIEW_CAPABILITY_TOKEN must be provided together"),
         };
         Ok(Self::new(
+            host,
+            slug,
             service_origin(&credentials.service_url)?,
             credentials.capability_token,
         ))

@@ -1,7 +1,6 @@
-use super::status;
 use crate::{
     forge::Forge,
-    model::{Inline, Kind, Status, User},
+    model::{Inline, Kind, Status, User, ViewerState},
     tools,
 };
 use anyhow::{Result, bail};
@@ -21,7 +20,7 @@ pub(super) fn resolver<'a>(all: &'a [Inline], target: &'a Inline) -> Option<&'a 
 }
 
 fn siblings<'a>(all: &'a [Inline], target: &Inline) -> Option<Vec<&'a Inline>> {
-    if target.user.ignored() || target.kind == Kind::Reply {
+    if target.kind == Kind::Reply {
         return None;
     }
     let (review, line, path) = target.native_key()?;
@@ -44,14 +43,14 @@ fn siblings<'a>(all: &'a [Inline], target: &Inline) -> Option<Vec<&'a Inline>> {
 }
 fn unsupported(message: &str) -> Option<String> {
     static OLD: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)^(?:unknown flag:\s*--json$|accepts 1 arg\(s\), received 3$|(?:unknown command|unrecognized subcommand)\b)").unwrap()
+        Regex::new(r#"(?i)^(?:unknown flag:\s*--json|accepts 1 arg\(s\), received 3|(?:unknown command|unrecognized subcommand) "(?:un)?resolve"(?: for "fgj pr review")?)$"#).unwrap()
     });
     static MISSING: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)^(?:this forgejo instance has )?no conversation-?resolution api\b")
             .unwrap()
     });
     let mut reason = None;
-    for line in message.lines() {
+    for (index, line) in message.lines().enumerate() {
         let line = line.trim();
         let line = if line
             .get(..6)
@@ -61,8 +60,11 @@ fn unsupported(message: &str) -> Option<String> {
         } else {
             line
         };
-        if OLD.is_match(line) {
-            return Some("installed fgj does not support conversation resolution; install the j4k build v0.5.0-j4k.4 or newer".into());
+        if index == 0 && OLD.is_match(line) {
+            return Some(format!(
+                "installed fgj does not support conversation resolution; install the j4k build {} or newer",
+                tools::FGJ_MINIMUM
+            ));
         }
         if MISSING.is_match(line) {
             reason = Some(line.to_owned());
@@ -74,6 +76,7 @@ pub(super) const PRESERVED: &str =
     "conversation resolution belongs to another user and was preserved";
 const UNKNOWN: &str =
     "conversation resolution was not attempted because its native grouping could not be determined";
+const IGNORED: &str = "acting on a finding from vercel does not resolve its conversation";
 const DEFERRED: &str = "conversation resolution deferred until its other findings settle";
 enum Plan {
     Keep,
@@ -82,10 +85,20 @@ enum Plan {
     Unresolve,
 }
 fn plan(forge: &Forge, id: u64, outcome: Status) -> Result<Plan> {
-    let (_, reviews) = forge.reviews(forge.limit()?)?;
+    let (_, reviews) = forge.reviews()?;
     let all = forge.published(&reviews)?;
     let target = all.iter().find(|c| c.id == id);
-    let owner = target.and_then(|c| resolver(&all, c));
+    let Some(target) = target else {
+        if outcome.settled() {
+            return Ok(Plan::Skip(UNKNOWN));
+        }
+        let reason = format!("could not find inline comment #{id} while checking its resolution");
+        if outcome == Status::InProgress {
+            bail!("Reopen failed: {reason}");
+        }
+        bail!(reason);
+    };
+    let owner = resolver(&all, target);
     if !outcome.settled() {
         return Ok(match owner {
             None => Plan::Keep,
@@ -96,26 +109,53 @@ fn plan(forge: &Forge, id: u64, outcome: Status) -> Result<Plan> {
     if owner.is_some() {
         return Ok(Plan::Keep);
     }
-    let Some(others) = target.and_then(|c| siblings(&all, c)) else {
+    if target.user.ignored() {
+        return Ok(Plan::Skip(IGNORED));
+    }
+    let Some(others) = siblings(&all, target) else {
         return Ok(Plan::Skip(UNKNOWN));
     };
     for c in others {
-        if !status(forge, c.id, Some(c))?.current.settled() {
+        let state = ViewerState::for_viewer(
+            forge.reactions_or_empty_on_404(c.id)?,
+            forge.viewer()?,
+            Some(c),
+        );
+        if !state.status.settled() {
             return Ok(Plan::Skip(DEFERRED));
         }
     }
     Ok(Plan::Resolve)
 }
 pub(super) fn complete(forge: &Forge, id: u64, outcome: Status) -> Result<()> {
-    let action = match plan(forge, id, outcome)? {
-        Plan::Keep => return Ok(()),
-        Plan::Skip(reason) => {
-            if outcome == Status::InProgress {
-                bail!("Reopen failed: {reason}");
-            }
-            eprintln!("Note: {reason}.");
-            return Ok(());
+    let skipped = match apply(forge, id, outcome)? {
+        None => return Ok(()),
+        Some(reason) => reason,
+    };
+    if outcome == Status::InProgress {
+        match skipped {
+            Skipped::Policy(reason) => bail!("Reopen failed: {reason}"),
+            Skipped::Unsupported(reason) => bail!("Reopen skipped: {reason}"),
         }
+    }
+    match skipped {
+        Skipped::Policy(reason) => eprintln!("Note: {reason}."),
+        Skipped::Unsupported(reason) => {
+            eprintln!("Note: conversation resolution skipped - {reason}")
+        }
+    }
+    Ok(())
+}
+
+enum Skipped {
+    Policy(&'static str),
+    Unsupported(String),
+}
+
+fn apply(forge: &Forge, id: u64, outcome: Status) -> Result<Option<Skipped>> {
+    let action = match plan(forge, id, outcome)? {
+        Plan::Keep => return Ok(None),
+        Plan::Skip(reason) => return Ok(Some(Skipped::Policy(reason))),
         Plan::Resolve => "resolve",
         Plan::Unresolve => "unresolve",
     };
@@ -131,15 +171,20 @@ pub(super) fn complete(forge: &Forge, id: u64, outcome: Status) -> Result<()> {
         &forge.slug,
         "--json",
     ]) {
-        let Some(reason) = unsupported(&e.to_string()) else {
+        let Some(reason) = e
+            .downcast_ref::<tools::CommandFailure>()
+            .and_then(|failure| unsupported(&failure.diagnostic))
+        else {
+            if outcome == Status::Acknowledged {
+                return Err(e.context(format!(
+                    "Warning: Forgejo may already have resolved the conversation for #{id}. Check the resolver and your reactions in 'pr-feedback snapshot' before retrying ack"
+                )));
+            }
             return Err(e);
         };
-        if outcome == Status::InProgress {
-            bail!("Reopen skipped: {reason}");
-        }
-        eprintln!("Note: conversation resolution skipped - {reason}");
+        return Ok(Some(Skipped::Unsupported(reason)));
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -148,9 +193,13 @@ mod tests {
     use crate::model::RawInline;
     use serde_json::{Value, json};
     fn comment(raw: Value) -> Inline {
-        serde_json::from_value::<RawInline>(raw)
-            .unwrap()
-            .normalize(7, "viewer")
+        serde_json::from_value::<RawInline>(raw).unwrap().normalize(
+            &crate::model::Review {
+                id: 7,
+                ..Default::default()
+            },
+            "viewer",
+        )
     }
     #[test]
     fn native_resolution_uses_the_earliest_dated_anchor_then_lowest_id() {
@@ -171,7 +220,7 @@ mod tests {
         assert_eq!(resolver(&all, &all[0]).unwrap().author(), "maintainer");
     }
     #[test]
-    fn same_line_findings_defer_resolution_but_other_reviews_sides_and_replies_do_not() {
+    fn siblings_exclude_other_reviews_sides_replies_and_ignored_authors() {
         let all = [
             comment(json!({"id":1,"path":"a","position":20,"pull_request_review_id":7})),
             comment(
@@ -194,8 +243,52 @@ mod tests {
             .map(|c| c.id)
             .collect();
         assert_eq!(ids, [2]);
-        assert!(siblings(&all, &all[5]).is_none());
     }
+    #[test]
+    fn resolution_waits_for_an_unsettled_sibling_but_not_an_ignored_author() -> Result<()> {
+        use httpmock::prelude::*;
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v1/settings/api");
+            then.json_body(json!({"max_response_items":100}));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v1/repos/owner/repo/pulls/7/reviews");
+            then.header("X-Total-Count", "1")
+                .json_body(json!([{"id":7,"state":"COMMENT"}]));
+        });
+        server.mock(|when,then|{
+            when.method(GET).path("/api/v1/repos/owner/repo/pulls/7/reviews/7/comments");
+            then.json_body(json!([
+                {"id":1,"path":"a","position":20,"pull_request_review_id":7},
+                {"id":2,"path":"a","position":20,"pull_request_review_id":7},
+                {"id":3,"path":"a","position":20,"pull_request_review_id":7,"user":{"login":"vercel"}}
+            ]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v1/repos/owner/repo/issues/comments/1/reactions");
+            then.json_body(json!([]));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v1/repos/owner/repo/issues/comments/2/reactions");
+            then.json_body(json!([{"content":"+1","user":{"login":"maintainer"}}]));
+        });
+        let forge = crate::forge::fixture(&server);
+        assert!(matches!(
+            plan(&forge, 2, Status::Agreed)?,
+            Plan::Skip(DEFERRED)
+        ));
+        assert!(matches!(plan(&forge, 1, Status::Agreed)?, Plan::Resolve));
+        assert!(matches!(
+            plan(&forge, 3, Status::Acknowledged)?,
+            Plan::Skip(IGNORED)
+        ));
+        Ok(())
+    }
+
     #[test]
     fn ambiguous_grouping_skips_instead_of_resolving() {
         let all = [
@@ -210,6 +303,15 @@ mod tests {
     #[test]
     fn unsupported_does_not_hide_operational_errors() {
         assert_eq!(unsupported("connection reset by peer"), None);
+        assert_eq!(unsupported("unknown command \"login\""), None);
+        assert_eq!(
+            unsupported("request failed\nunknown command \"resolve\""),
+            None
+        );
+        assert!(
+            unsupported("Error: unknown command \"unresolve\" for \"fgj pr review\"\nUsage: ...")
+                .is_some()
+        );
         assert_eq!(unsupported("not allowed to mark this conversation"), None);
         assert_eq!(
             unsupported("request failed after remote said unknown command"),
@@ -217,15 +319,15 @@ mod tests {
         );
         assert_eq!(
             unsupported("Error: unknown flag: --json").unwrap(),
-            "installed fgj does not support conversation resolution; install the j4k build v0.5.0-j4k.4 or newer"
+            "installed fgj does not support conversation resolution; install the j4k build v0.6.1-j4k.4 or newer"
         );
         assert_eq!(
             unsupported("unknown command \"resolve\"").unwrap(),
-            "installed fgj does not support conversation resolution; install the j4k build v0.5.0-j4k.4 or newer"
+            "installed fgj does not support conversation resolution; install the j4k build v0.6.1-j4k.4 or newer"
         );
         assert_eq!(
             unsupported("accepts 1 arg(s), received 3").unwrap(),
-            "installed fgj does not support conversation resolution; install the j4k build v0.5.0-j4k.4 or newer"
+            "installed fgj does not support conversation resolution; install the j4k build v0.6.1-j4k.4 or newer"
         );
         assert_eq!(unsupported("unrelated\nError: this Forgejo instance has no conversation-resolution API (server version 1)\nUsage: ...").unwrap(),"this Forgejo instance has no conversation-resolution API (server version 1)");
     }

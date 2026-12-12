@@ -185,7 +185,7 @@ fn complete_passes_cross_empty_review_pages_and_keep_drafts_unactionable() -> Re
         wire["diagnostics"],
         json!([
             "review 12: html_url carries no #issuecomment anchor, so its status is underivable",
-            "reviews: X-Total-Count 6 vs 3 distinct visible — a gap of 3 is another user's unpublished draft"
+            "reviews: X-Total-Count 6 vs 3 distinct visible — a gap of 3 may reflect other users' unpublished drafts"
         ])
     );
     let summary: Value = serde_json::from_str(&display::summary(&snapshot, false, true, false)?)?;
@@ -204,19 +204,27 @@ fn wrong_or_incomplete_listings_never_become_empty_snapshots() {
         "2",
         json!([{"id":1},{"id":1}]),
     );
-    counted(&server, "pulls/7/reviews", "3", json!({"items":[]}));
+
     get(&server, "settings/api", json!({"max_response_items":0}));
     assert_eq!(
         forge.limit().unwrap_err().to_string(),
         "GET settings/api: invalid max_response_items"
     );
-    assert_eq!(
-        forge.reviews(2).unwrap_err().to_string(),
-        "Forgejo repos/owner/repo/pulls/7/reviews: expected a JSON array"
-    );
+
     assert_eq!(
         forge.counted_issues().unwrap_err().to_string(),
         "GET repos/owner/repo/issues/7/comments: 1 distinct comment ids vs X-Total-Count 2 — completeness unproven"
+    );
+}
+
+#[test]
+fn rejects_a_non_array_review_list() {
+    let server = MockServer::start();
+    get(&server, "settings/api", json!({"max_response_items":2}));
+    counted(&server, "pulls/7/reviews", "3", json!({"items":[]}));
+    assert_eq!(
+        fixture(&server).reviews().unwrap_err().to_string(),
+        "Forgejo repos/owner/repo/pulls/7/reviews: expected a JSON array"
     );
 }
 
@@ -273,5 +281,43 @@ fn redirected_reads_never_forward_credentials_to_a_different_origin() -> Result<
         then.json_body(json!({"max_response_items":50}));
     });
     assert_eq!(fixture(&server).limit()?, 50);
+    Ok(())
+}
+
+#[test]
+fn reaction_drift_returns_the_second_pass_without_certifying_it() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let server = MockServer::start();
+    standard(&server);
+    counted(&server, "pulls/7/reviews", "0", json!([]));
+    counted(
+        &server,
+        "issues/7/comments",
+        "1",
+        json!([{"id":401,"body":"An issue"}]),
+    );
+    let seen = AtomicUsize::new(0);
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
+        then.respond_with(move |_| {
+            let content = match seen.fetch_add(1, Ordering::Relaxed) {
+                0 => "eyes",
+                1 => "rocket",
+                _ => "+1",
+            };
+            ureq::http::Response::new(
+                json!([{"content":content,"user":{"login":"maintainer"}}]).to_string(),
+            )
+            .into()
+        });
+    });
+    let second = snapshot::snapshot(&fixture(&server), None)?;
+    assert!(!second.stable);
+    let wire = serde_json::to_value(second)?;
+    assert_eq!(
+        wire["issueComments"]["records"][0]["viewerReactions"],
+        json!(["rocket"])
+    );
     Ok(())
 }

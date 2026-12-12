@@ -62,7 +62,12 @@ impl<'a> Replies<'a> {
     }
 }
 
-fn items(comments: &Comments, hide_resolved: bool) -> Result<Vec<Item<'_>>> {
+enum Context {
+    Standalone,
+    Inline { location: String, resolved: bool },
+}
+
+fn items<'a>(comments: &'a Comments, hide_resolved: bool) -> Result<Vec<Item<'a>>> {
     let index = Index::new(comments)?;
     let responses = |id| {
         index
@@ -72,65 +77,86 @@ fn items(comments: &Comments, hide_resolved: bool) -> Result<Vec<Item<'_>>> {
             .unwrap_or_default()
     };
     let mut items = Vec::new();
-    for review in &comments.reviews.records {
-        let status = review.finding.status.unwrap_or(Status::Pending);
-        if !review.is_item() || review.user.ignored() || (hide_resolved && status.done()) {
-            continue;
+    let mut add = |identity: Identity,
+                   user: &'a crate::model::User,
+                   body: &'a str,
+                   timestamp: Option<&'a str>,
+                   mut status: Status,
+                   context: Context| {
+        if user.ignored() || crate::markers::trim_text(body).is_empty() {
+            return;
         }
+        let location = match context {
+            Context::Inline { location, resolved } => {
+                if hide_resolved && (resolved || status.settled()) {
+                    return;
+                }
+                if resolved && !status.done() {
+                    status = Status::InProgress;
+                }
+                location
+            }
+            Context::Standalone => {
+                if hide_resolved && status.done() {
+                    return;
+                }
+                String::new()
+            }
+        };
+        let id = match identity {
+            Identity::Review { id, .. } => id,
+            Identity::Comment { id } => Some(id),
+        };
         items.push(Item {
-            identity: Identity::Review {
+            identity,
+            timestamp: timestamp.unwrap_or_default(),
+            status,
+            author: user.author(),
+            location,
+            body,
+            responses: id.map(responses).unwrap_or_default(),
+        });
+    };
+    for review in comments.reviews.records.iter().filter(|r| r.is_item()) {
+        add(
+            Identity::Review {
                 id: review.backing_comment_id,
                 actionable: review.backing_comment_id.is_some(),
                 review_id: review.id,
             },
-            timestamp: review.submitted_at.as_deref().unwrap_or_default(),
-            status,
-            author: review.user.author(),
-            location: String::new(),
-            body: &review.body,
-            responses: review.backing_comment_id.map(responses).unwrap_or_default(),
-        });
+            &review.user,
+            &review.body,
+            review.submitted_at.as_deref(),
+            review.finding.summary_status(),
+            Context::Standalone,
+        );
     }
     for (comment, resolved) in index.inline {
-        let mut status = comment.finding.status.unwrap_or(Status::Pending);
-        if comment.kind == Kind::Reply
-            || crate::markers::trim_text(&comment.body).is_empty()
-            || comment.user.ignored()
-            || (hide_resolved && (resolved || status.settled()))
-        {
-            continue;
+        if comment.kind == Kind::Finding {
+            add(
+                Identity::Comment { id: comment.id },
+                &comment.user,
+                &comment.body,
+                comment.created_at.as_deref(),
+                comment.finding.summary_status(),
+                Context::Inline {
+                    location: location(&comment.path, comment.file_line()),
+                    resolved,
+                },
+            );
         }
-        if resolved && !status.done() {
-            status = Status::InProgress;
-        }
-        items.push(Item {
-            identity: Identity::Comment { id: comment.id },
-            timestamp: comment.created_at.as_deref().unwrap_or_default(),
-            status,
-            author: comment.user.author(),
-            location: location(&comment.path, comment.file_line()),
-            body: &comment.body,
-            responses: responses(comment.id),
-        });
     }
     for comment in &comments.issue_comments.records {
-        let status = comment.finding.status.unwrap_or(Status::Pending);
-        if comment.kind == Kind::Reply
-            || crate::markers::trim_text(&comment.body).is_empty()
-            || comment.user.ignored()
-            || (hide_resolved && status.done())
-        {
-            continue;
+        if comment.kind == Kind::Finding {
+            add(
+                Identity::Comment { id: comment.id },
+                &comment.user,
+                &comment.body,
+                comment.created_at.as_deref(),
+                comment.finding.summary_status(),
+                Context::Standalone,
+            );
         }
-        items.push(Item {
-            identity: Identity::Comment { id: comment.id },
-            timestamp: comment.created_at.as_deref().unwrap_or_default(),
-            status,
-            author: comment.user.author(),
-            location: String::new(),
-            body: &comment.body,
-            responses: responses(comment.id),
-        });
     }
     items.sort_by_key(|item| item.timestamp);
     Ok(items)
@@ -255,9 +281,7 @@ pub fn summary(
     porcelain: bool,
 ) -> Result<String> {
     if !snapshot.stable {
-        bail!(
-            "Feedback changed between complete passes; rerun summary or inspect snapshot (exit 3)."
-        );
+        bail!("Feedback changed between complete passes; rerun summary or inspect snapshot.");
     }
     let summary = Summary {
         pr_number: snapshot.pr,
@@ -280,9 +304,20 @@ mod tests {
 
     #[test]
     fn preview_truncates_in_utf16_units_and_replaces_split_surrogates() {
-        let body = format!("{}💬{}", "a".repeat(243), "b".repeat(256));
-        let short = preview(&body);
-        assert_eq!(short.chars().count(), 500);
-        assert!(short.contains("a� [TRUNCATED] b"));
+        let body = format!("X{}💬{}💬Y", "a".repeat(242), "b".repeat(255));
+        assert_eq!(
+            preview(&body),
+            "Xaa\
+             aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\
+             aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\
+             aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\
+             aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\
+             � [TRUNCATED] \
+             bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\
+             bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\
+             bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\
+             bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\
+             💬Y"
+        );
     }
 }

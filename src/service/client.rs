@@ -10,6 +10,8 @@ use ureq::http::Request;
 use url::form_urlencoded;
 
 pub(super) struct Service {
+    pub(super) host: String,
+    pub(super) slug: String,
     agent: Agent,
     origin: String,
     token: String,
@@ -33,7 +35,7 @@ pub(super) struct Anchor {
 }
 
 impl Service {
-    pub(super) fn new(origin: String, token: String) -> Self {
+    pub(super) fn new(host: &str, slug: &str, origin: String, token: String) -> Self {
         let agent = Agent::config_builder()
             .proxy(None)
             .max_redirects(0)
@@ -42,6 +44,8 @@ impl Service {
             .build()
             .into();
         Self {
+            host: host.into(),
+            slug: slug.into(),
             agent,
             origin,
             token,

@@ -5,9 +5,13 @@ fn issue(id: u64, author: &str, body: &str) -> Issue {
     serde_json::from_value(json!({"id":id,"user":{"login":author},"body":body})).unwrap()
 }
 fn inline(raw: Value) -> Inline {
-    serde_json::from_value::<RawInline>(raw)
-        .unwrap()
-        .normalize(7, "me")
+    serde_json::from_value::<RawInline>(raw).unwrap().normalize(
+        &crate::model::Review {
+            id: 7,
+            ..Default::default()
+        },
+        "me",
+    )
 }
 #[test]
 fn chains_link_only_the_viewers_replies_and_keep_immediate_targets() -> Result<()> {
@@ -127,25 +131,27 @@ fn invalid_classified_reply_chains_are_not_silently_discarded() {
 #[test]
 fn final_reactions_outrank_questions_and_conflicts_are_not_settlement() {
     let state = |reactions: &[&str], service| {
-        FindingState::from_reactions(reactions.iter().map(|s| s.to_string()).collect(), service)
+        ViewerState::from_reactions(reactions.iter().map(|s| s.to_string()).collect(), service)
     };
     assert_eq!(
         state(&["eyes", "confused"], false).status,
-        Some(Status::AwaitingReply)
+        Status::AwaitingReply
     );
+    assert_eq!(state(&["confused", "-1"], false).status, Status::Disagreed);
+    assert_eq!(state(&["-1", "confused"], false).status, Status::Disagreed);
     assert_eq!(
-        state(&["confused", "-1"], false).status,
-        Some(Status::Disagreed)
+        state(&["confused", "eyes"], false).status,
+        Status::AwaitingReply
     );
-    assert_eq!(state(&["hooray"], false).status, Some(Status::Pending));
-    assert_eq!(state(&["hooray"], true).status, Some(Status::Dismissed));
+    assert_eq!(state(&["hooray"], false).status, Status::Pending);
+    assert_eq!(state(&["hooray"], true).status, Status::Dismissed);
     assert_eq!(
         state(&["rocket", "rocket"], false).status,
-        Some(Status::Acknowledged)
+        Status::Acknowledged
     );
-    assert_eq!(state(&["+1", "hooray"], false).status, Some(Status::Agreed));
+    assert_eq!(state(&["+1", "hooray"], false).status, Status::Agreed);
     let conflict = state(&["hooray", "+1"], true);
-    assert_eq!(conflict.status, Some(Status::InProgress));
+    assert_eq!(conflict.status, Status::InProgress);
     assert!(conflict.conflicting_final_reactions);
 }
 #[test]
@@ -176,5 +182,69 @@ fn raw_coordinates_do_not_invent_native_metadata() {
     assert_eq!(
         range.thread_body("Done"),
         json!({"body":"<!-- gh-feedback:reply-to:5 -->\n\nDone","path":"a","new_position":20,"extra_lines_count":3})
+    );
+}
+
+fn marked_comment(review: &Review, native_id: Option<u64>) -> Inline {
+    serde_json::from_value::<RawInline>(json!({
+        "id": 21, "path":"src/a","pull_request_review_id": native_id,
+        "user":{"id":-2,"login":"actions"},
+        "body":"<!-- review:claim:01M71ZA6QAKR3HA7G41W0553BP -->\nclaim `01M71ZA6QAKR3HA7G41W0553BP` of review `01M71ZA6QAKR3HA7G41W0553BN`"
+    })).unwrap().normalize(review, "me")
+}
+
+fn actions_review() -> Review {
+    serde_json::from_value(json!({"id":7,"state":"COMMENT","user":{"id":-2,"login":"actions"}}))
+        .unwrap()
+}
+
+fn hooray_status(comment: &Inline) -> Status {
+    let reaction =
+        serde_json::from_value(json!({"content":"hooray","user":{"login":"me"}})).unwrap();
+    ViewerState::for_viewer(vec![reaction], "me", Some(comment)).status
+}
+
+#[test]
+fn a_published_actions_finding_counts_the_viewers_dismissal() {
+    let comment = marked_comment(&actions_review(), Some(7));
+    assert!(comment.service_finding.is_some());
+    assert_eq!(hooray_status(&comment), Status::Dismissed);
+    assert!(json!(comment).get("serviceFinding").is_none());
+}
+
+#[test]
+fn a_display_review_id_does_not_authorize_a_dismissal() {
+    let comment = marked_comment(&actions_review(), None);
+    assert_eq!(comment.pull_request_review_id, 7);
+    assert!(comment.service_finding.is_none());
+    assert_eq!(hooray_status(&comment), Status::Pending);
+}
+
+#[test]
+fn a_marker_for_another_review_cannot_count_as_a_dismissal() {
+    assert_eq!(
+        hooray_status(&marked_comment(&actions_review(), Some(8))),
+        Status::Pending
+    );
+}
+
+#[test]
+fn an_actions_marker_under_a_human_review_is_not_dismissible() {
+    let mut review = actions_review();
+    review.user.id = Some(10);
+    review.user.login = Some("reviewer".into());
+    assert_eq!(
+        hooray_status(&marked_comment(&review, Some(7))),
+        Status::Pending
+    );
+}
+
+#[test]
+fn a_draft_review_cannot_supply_a_dismissal() {
+    let mut review = actions_review();
+    review.state = "PENDING".into();
+    assert_eq!(
+        hooray_status(&marked_comment(&review, Some(7))),
+        Status::Pending
     );
 }
