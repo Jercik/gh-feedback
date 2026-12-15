@@ -132,20 +132,29 @@ fn coverage_uses_the_last_dispatch_not_the_last_seal_time() {
             .query_param("destination", "unadjudicated")
             .query_param("after", "next + page");
         then.json_body(json!({
-            "items": [{"id": "C2", "severity": "low", "title": "B", "anchor": {}}],
+            "items": [{"id": "C2", "title": "B", "anchor": {}}],
             "next_after": null
         }));
     });
     server.mock(|when, then| {
         when.path("/v1/reviews/R/claims")
             .query_param("destination", "ungrounded");
-        then.json_body(json!({"items": [], "next_after": null}));
+        then.json_body(json!({
+            "items": [
+                {"id": "C3", "title": "C", "anchor": {"path": "src/c.ts"}},
+                {"id": "C4", "severity": "low", "title": "D", "anchor": {}}
+            ],
+            "next_after": null
+        }));
     });
     server.mock(|when, then| {
         when.path("/v1/reviews/R/claims")
             .query_param("destination", "grounding-pending");
         then.json_body(json!({
-            "items": [{"id": "C3", "severity": "low", "title": "C", "anchor": {"path": null}}],
+            "items": [
+                {"id": "C5", "severity": "low", "title": "E", "anchor": {"path": null}},
+                {"id": "C6", "title": "F", "anchor": {"path": "src/f.ts"}}
+            ],
             "next_after": null
         }));
     });
@@ -162,11 +171,17 @@ fn coverage_uses_the_last_dispatch_not_the_last_seal_time() {
             },
             "claims": {
                 "unadjudicated": [
-                    {"id": "C1", "severity": "high", "title": "A", "path": "src/a.ts"},
-                    {"id": "C2", "severity": "low", "title": "B", "path": null}
+                    {"id": "C1", "title": "A", "path": "src/a.ts"},
+                    {"id": "C2", "title": "B", "path": null}
                 ],
-                "ungrounded": [],
-                "groundingPending": [{"id": "C3", "severity": "low", "title": "C", "path": null}]
+                "ungrounded": [
+                    {"id": "C3", "title": "C", "path": "src/c.ts"},
+                    {"id": "C4", "title": "D", "path": null}
+                ],
+                "groundingPending": [
+                    {"id": "C5", "title": "E", "path": null},
+                    {"id": "C6", "title": "F", "path": "src/f.ts"}
+                ]
             }
         })
     );

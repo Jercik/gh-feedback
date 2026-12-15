@@ -91,7 +91,6 @@ enum UnitStatus {
 #[derive(Deserialize)]
 struct Claim {
     id: String,
-    severity: String,
     title: String,
     anchor: Anchor,
 }
@@ -125,7 +124,6 @@ impl Service {
             claims.extend(page?.into_iter().map(|claim| {
                 json!({
                     "id": claim.id,
-                    "severity": claim.severity,
                     "title": claim.title,
                     "path": claim.anchor.path,
                 })

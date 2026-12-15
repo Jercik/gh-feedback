@@ -276,6 +276,10 @@ Stdout is one JSON document identified by `schema: "pr-feedback.review"` and `ve
 - `review` is `null` when `summary` or its `stamp` is `null`; the service is not contacted then. Otherwise it holds the review `id`, the newest dispatch `pass`, and the `claims` that post no thread on the PR (`unadjudicated`, `ungrounded`, `groundingPending`), each complete.
 - `pass.state` is `none` (no pass was asked), `pending` (asked, not yet planned), or `sealed`. A pending or sealed pass carries its `id`. A sealed pass also adds `sealedAt`, `complete`, and one entry per `slots` item with `lens`, `part`, `arm`, `unitStatus`, and `completedWithLoss`.
 
+Each claim has an `id`, a `title`, and a `path` (or `null` for no path). The CLI omits `severity` even when the service supplies it.
+
+Before upgrading to `pr-feedback` 7, remove severity filters and rating-based decisions from readers of `review.claims`. Process every claim, ignoring `severity` if present. The document stays at `version: 1`, so a filter such as `select(.severity == "high")` can silently skip every claim.
+
 Exit 0 means a document was printed, including one with `summary: null`. A fetch, credential, or schema failure exits nonzero with no document. Progress and errors go to stderr, and the capability token is never printed.
 
 The service address and capability token come from `REVIEW_SERVICE_URL` and `REVIEW_CAPABILITY_TOKEN`, which must be set together. Without them, the command reads `repos/<host>/<owner>/<repo>.json` under the `j4k-review` configuration directory (for example `~/Library/Preferences/j4k-review/` on macOS). The file holds `{ "serviceUrl": "...", "capabilityToken": "..." }` and must be a regular file that only its owner can access (`chmod 600`). The service URL must be a credential-free `https:` origin. Requests have a 20-second timeout.
