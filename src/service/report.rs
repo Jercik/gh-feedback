@@ -95,6 +95,14 @@ struct Claim {
     anchor: Anchor,
 }
 
+fn claim_summary(claim: Claim) -> Value {
+    json!({
+        "id": claim.id,
+        "title": claim.title,
+        "path": claim.anchor.path,
+    })
+}
+
 fn pass_state(
     mut passes: Vec<Pass>,
     fetch_coverage: impl FnOnce(&str) -> Result<Coverage>,
@@ -130,13 +138,7 @@ impl Service {
     fn claims(&self, review_id: &str, destination: &str) -> Result<Vec<Value>> {
         let mut claims = Vec::new();
         for page in self.claim_pages::<Claim>(review_id, Some(destination)) {
-            claims.extend(page?.into_iter().map(|claim| {
-                json!({
-                    "id": claim.id,
-                    "title": claim.title,
-                    "path": claim.anchor.path,
-                })
-            }));
+            claims.extend(page?.into_iter().map(claim_summary));
         }
         Ok(claims)
     }
@@ -252,18 +254,65 @@ mod tests {
     }
 
     #[test]
-    fn projects_claims_with_or_without_severity_from_every_destination() {
+    fn the_last_listed_pass_is_current_whatever_the_seal_times() {
+        let pass = |id: &str, sealed_at: &str| Pass {
+            id: id.into(),
+            sealed_at: Some(sealed_at.into()),
+        };
+        let coverage = |id: &str| -> Result<Coverage> {
+            assert_eq!(id, "NEW");
+            Ok(serde_json::from_value(
+                json!({"complete": false, "slots": [{
+                    "lens": "general-bug", "part": "whole", "arm": "default",
+                    "unit_status": "unit-failed", "completed_with_loss": true
+                }]}),
+            )?)
+        };
+        assert_eq!(
+            pass_state(
+                vec![
+                    pass("EARLIER", "2026-11-10T05:40:00Z"),
+                    pass("NEW", "2026-11-10T05:36:45.478Z")
+                ],
+                coverage
+            )
+            .unwrap(),
+            json!({
+                "state": "sealed", "id": "NEW", "sealedAt": "2026-11-10T05:36:45.478Z",
+                "complete": false, "slots": [{
+                    "lens": "general-bug", "part": "whole", "arm": "default",
+                    "unitStatus": "unit-failed", "completedWithLoss": true
+                }]
+            })
+        );
+    }
+
+    #[test]
+    fn projects_claims_with_or_without_severity_or_path() {
+        let claims: Vec<Claim> = serde_json::from_value(json!([
+            {"id": "C1", "severity": "high", "title": "A", "anchor": {"path": "src/a.ts", "line": 3}},
+            {"id": "C2", "title": "B", "anchor": {}},
+            {"id": "C3", "severity": "low", "title": "D", "anchor": {"path": null}}
+        ]))
+        .unwrap();
+        assert_eq!(
+            claims.into_iter().map(claim_summary).collect::<Vec<_>>(),
+            vec![
+                json!({"id": "C1", "title": "A", "path": "src/a.ts"}),
+                json!({"id": "C2", "title": "B", "path": null}),
+                json!({"id": "C3", "title": "D", "path": null}),
+            ]
+        );
+    }
+
+    #[test]
+    fn follows_the_claims_cursor_to_the_last_page() {
         let server = MockServer::start();
         server.mock(|when, then| {
             when.path("/v1/reviews/R/claims")
-                .query_param("destination", "unadjudicated")
-                .query_param("limit", "500")
                 .query_param_missing("after");
             then.json_body(json!({
-                "items": [{
-                    "id": "C1", "severity": "high", "title": "A",
-                    "anchor": {"path": "src/a.ts", "line": 3}
-                }],
+                "items": [{"id": "C1", "title": "A", "anchor": {}}],
                 "next_after": "next + page"
             }));
         });
@@ -276,14 +325,35 @@ mod tests {
                 "next_after": null
             }));
         });
+        assert_eq!(
+            service(&server).claims("R", "unadjudicated").unwrap(),
+            vec![
+                json!({"id": "C1", "title": "A", "path": null}),
+                json!({"id": "C2", "title": "B", "path": null}),
+            ]
+        );
+    }
+
+    #[test]
+    fn facts_files_each_destination_under_its_own_key() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.path("/v1/reviews/R/passes");
+            then.json_body(json!({"passes": []}));
+        });
+        server.mock(|when, then| {
+            when.path("/v1/reviews/R/claims")
+                .query_param("destination", "unadjudicated");
+            then.json_body(json!({
+                "items": [{"id": "C1", "title": "C1", "anchor": {}}],
+                "next_after": null
+            }));
+        });
         server.mock(|when, then| {
             when.path("/v1/reviews/R/claims")
                 .query_param("destination", "ungrounded");
             then.json_body(json!({
-                "items": [
-                    {"id": "C3", "title": "C", "anchor": {"path": "src/c.ts"}},
-                    {"id": "C4", "severity": "low", "title": "D", "anchor": {}}
-                ],
+                "items": [{"id": "C2", "title": "C2", "anchor": {}}],
                 "next_after": null
             }));
         });
@@ -291,34 +361,21 @@ mod tests {
             when.path("/v1/reviews/R/claims")
                 .query_param("destination", "grounding-pending");
             then.json_body(json!({
-                "items": [
-                    {"id": "C5", "severity": "low", "title": "E", "anchor": {"path": null}},
-                    {"id": "C6", "title": "F", "anchor": {"path": "src/f.ts"}}
-                ],
+                "items": [{"id": "C3", "title": "C3", "anchor": {}}],
                 "next_after": null
             }));
         });
-        let service = service(&server);
         assert_eq!(
-            service.claims("R", "unadjudicated").unwrap(),
-            vec![
-                json!({"id": "C1", "title": "A", "path": "src/a.ts"}),
-                json!({"id": "C2", "title": "B", "path": null}),
-            ]
-        );
-        assert_eq!(
-            service.claims("R", "ungrounded").unwrap(),
-            vec![
-                json!({"id": "C3", "title": "C", "path": "src/c.ts"}),
-                json!({"id": "C4", "title": "D", "path": null}),
-            ]
-        );
-        assert_eq!(
-            service.claims("R", "grounding-pending").unwrap(),
-            vec![
-                json!({"id": "C5", "title": "E", "path": null}),
-                json!({"id": "C6", "title": "F", "path": "src/f.ts"}),
-            ]
+            service(&server).facts("R").unwrap(),
+            json!({
+                "id": "R",
+                "pass": {"state": "none"},
+                "claims": {
+                    "unadjudicated": [{"id": "C1", "title": "C1", "path": null}],
+                    "ungrounded": [{"id": "C2", "title": "C2", "path": null}],
+                    "groundingPending": [{"id": "C3", "title": "C3", "path": null}]
+                }
+            })
         );
     }
 }
