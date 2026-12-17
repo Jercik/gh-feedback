@@ -86,10 +86,17 @@ fn skipped_review_retains_the_summary_without_fetching_facts() -> Result<()> {
         body: "<!-- review:summary -->\nSkipped: fork PR".into(),
         ..Issue::default()
     };
+    let server = MockServer::start();
+    let facts = server.mock(|when, then| {
+        when.any_request();
+        then.json_body(json!({"passes": []}));
+    });
+    let document = review_document("forge.test", "owner/repo", 7, &[skipped_summary], |id| {
+        service(&server).facts(id)
+    });
+    facts.assert_calls(0);
     assert_eq!(
-        review_document("forge.test", "owner/repo", 7, &[skipped_summary], |_| {
-            unreachable!("a summary without a stamp means no facts request")
-        })?,
+        document?,
         json!({
             "schema": "pr-feedback.review", "version": 1,
             "host": "forge.test", "slug": "owner/repo", "pr": 7,
