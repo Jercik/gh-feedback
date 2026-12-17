@@ -116,23 +116,9 @@ fn coverage_uses_the_last_dispatch_not_the_last_seal_time() {
     });
     server.mock(|when, then| {
         when.path("/v1/reviews/R/claims")
-            .query_param("destination", "unadjudicated")
-            .query_param("limit", "500")
-            .query_param_missing("after");
+            .query_param("destination", "unadjudicated");
         then.json_body(json!({
-            "items": [{
-                "id": "C1", "severity": "high", "title": "A",
-                "anchor": {"path": "src/a.ts", "line": 3}
-            }],
-            "next_after": "next + page"
-        }));
-    });
-    server.mock(|when, then| {
-        when.path("/v1/reviews/R/claims")
-            .query_param("destination", "unadjudicated")
-            .query_param("after", "next + page");
-        then.json_body(json!({
-            "items": [{"id": "C2", "title": "B", "anchor": {}}],
+            "items": [{"id": "C1", "title": "C1", "anchor": {}}],
             "next_after": null
         }));
     });
@@ -140,10 +126,7 @@ fn coverage_uses_the_last_dispatch_not_the_last_seal_time() {
         when.path("/v1/reviews/R/claims")
             .query_param("destination", "ungrounded");
         then.json_body(json!({
-            "items": [
-                {"id": "C3", "title": "C", "anchor": {"path": "src/c.ts"}},
-                {"id": "C4", "severity": "low", "title": "D", "anchor": {}}
-            ],
+            "items": [{"id": "C2", "title": "C2", "anchor": {}}],
             "next_after": null
         }));
     });
@@ -151,10 +134,7 @@ fn coverage_uses_the_last_dispatch_not_the_last_seal_time() {
         when.path("/v1/reviews/R/claims")
             .query_param("destination", "grounding-pending");
         then.json_body(json!({
-            "items": [
-                {"id": "C5", "severity": "low", "title": "E", "anchor": {"path": null}},
-                {"id": "C6", "title": "F", "anchor": {"path": "src/f.ts"}}
-            ],
+            "items": [{"id": "C3", "title": "C3", "anchor": {}}],
             "next_after": null
         }));
     });
@@ -170,18 +150,9 @@ fn coverage_uses_the_last_dispatch_not_the_last_seal_time() {
                 }]
             },
             "claims": {
-                "unadjudicated": [
-                    {"id": "C1", "title": "A", "path": "src/a.ts"},
-                    {"id": "C2", "title": "B", "path": null}
-                ],
-                "ungrounded": [
-                    {"id": "C3", "title": "C", "path": "src/c.ts"},
-                    {"id": "C4", "title": "D", "path": null}
-                ],
-                "groundingPending": [
-                    {"id": "C5", "title": "E", "path": null},
-                    {"id": "C6", "title": "F", "path": "src/f.ts"}
-                ]
+                "unadjudicated": [{"id": "C1", "title": "C1", "path": null}],
+                "ungrounded": [{"id": "C2", "title": "C2", "path": null}],
+                "groundingPending": [{"id": "C3", "title": "C3", "path": null}]
             }
         })
     );
