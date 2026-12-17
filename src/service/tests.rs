@@ -106,9 +106,14 @@ fn refuses_a_redirect_without_following_it() {
         when.path("/v1/reviews/R/passes");
         then.status(302).header("Location", "/elsewhere");
     });
+    let destination = server.mock(|when, then| {
+        when.path("/elsewhere");
+        then.status(200);
+    });
     let error = service(&server).facts("R").unwrap_err();
     assert_eq!(
         error.to_string(),
         "Review service GET /v1/reviews/R/passes failed (302)"
     );
+    destination.assert_calls(0);
 }
