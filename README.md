@@ -282,7 +282,7 @@ Before upgrading to `pr-feedback` 7, remove severity filters and rating-based de
 
 Exit 0 means a document was printed, including one with `summary: null`. A fetch, credential, or schema failure exits nonzero with no document. Progress and errors go to stderr, and the capability token is never printed.
 
-The service address and capability token come from `REVIEW_SERVICE_URL` and `REVIEW_CAPABILITY_TOKEN`, which must be set together. Without them, the command reads `repos/<host>/<owner>/<repo>.json` under the `j4k-review` configuration directory (for example `~/Library/Preferences/j4k-review/` on macOS). The file holds `{ "serviceUrl": "...", "capabilityToken": "..." }` and must be a regular file that only its owner can access (`chmod 600`). The service URL must be a credential-free `https:` origin. Requests have a 20-second timeout.
+The service address and capability token come from `REVIEW_SERVICE_URL` and `REVIEW_CAPABILITY_TOKEN`, which must be set together. Without them, the command reads `repos/<host>/<owner>/<repo>.json` under the `j4k-review` configuration directory: `~/Library/Preferences/j4k-review/` on macOS. On Linux it is `$XDG_CONFIG_HOME/j4k-review/` when `XDG_CONFIG_HOME` is set and nonempty, otherwise `~/.config/j4k-review/`. The file holds `{ "serviceUrl": "...", "capabilityToken": "..." }` and must be a regular file that only its owner can access (`chmod 600`). The service URL must be a credential-free `https:` origin. Requests have a 20-second timeout.
 
 ### Dismissing review-service findings
 
