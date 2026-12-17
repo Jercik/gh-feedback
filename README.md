@@ -368,8 +368,8 @@ pr-feedback summary | tail -n +2 | cut -f3 | sort | uniq -c
 # Get just IDs of pending items
 pr-feedback summary | awk -F'\t' '$3 == "pending" && $1 != "" {print $1}'
 
-# Filter items in a specific file
-pr-feedback summary | awk -F'\t' '$5 ~ /src\/auth/'
+# Filter items in a specific file, whether or not the location has a line
+pr-feedback summary | awk -F'\t' '{ split($5, location, ":") } location[1] == "src/auth/a.rs"'
 
 # Read the first item; return a failed summary's exit status even if jq succeeds
 set -o pipefail
