@@ -26,13 +26,13 @@ To build from source, install Rust and run `cargo install --locked --path .` in 
 
 `@j4k-oss/pr-feedback` on the `code.j4k.dev` registry packages the same executables with a POSIX `sh` launcher. The registry allows anonymous reads.
 
-Always map the `@j4k-oss` scope to the `code.j4k.dev` registry: without a mapping, `npm` looks on npmjs.org, finds nothing, and fails with a 404. For a one-time setup, add this line to `~/.npmrc`:
+Without a scope mapping, `npm` looks for `@j4k-oss` packages on npmjs.org and fails with a 404. The commands below pass the registry inline, so a one-time `npx` run or a global install needs no configuration change.
+
+To run `npm update -g` or `npm outdated -g` on the global install, add this line to `~/.npmrc`. Those commands read the registry from your configuration, so without it they look the scoped name up on npmjs.org:
 
 ```ini
 @j4k-oss:registry=https://code.j4k.dev/api/packages/j4k-oss/npm/
 ```
-
-The inline flag in the commands below is enough for a single `npx` run. Keep the `~/.npmrc` line for global installs: `npm update -g` and `npm outdated -g` read the registry from your configuration, so without it they look the scoped name up on npmjs.org.
 
 To install the command globally:
 
