@@ -314,10 +314,12 @@ Status combines your reactions with resolution state:
 
 When a reply cannot thread under its item, `reply` and the outcome commands post a PR
 comment that starts with `> Replying to comment #<id>` (or `review #<id>`,
-`review comment #<id>`). When the viewer wrote it, `summary` lists such a
-comment among the responses of the item with that ID, like a threaded reply. It stays an
-item of its own when another account wrote it or no item in the pull request has
-that ID.
+`review comment #<id>`). The ID can name another such comment rather than an item.
+When the viewer wrote it, `summary` follows the markers from comment to comment until it
+reaches an item, and lists the comment among that item's responses, like a threaded reply.
+It stays an item of its own when another account wrote it, or when its markers lead to no
+item in the pull request. In a loop of such comments, the comment that closes the loop stays
+an item and the others are listed under it.
 
 `detail <id>` reads as the account `fgj auth user` names and takes no
 `--viewer`. It prints an item together with every such comment that account
