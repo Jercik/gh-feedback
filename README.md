@@ -120,7 +120,7 @@ pr-feedback agree 123456 -m 'Fixed in commit abc123'
 printf '%s\n' 'Fixed in commit abc123' | pr-feedback agree 123456 -f -
 
 # Heredoc for messages with special characters (backticks, $, {})
-pr-feedback disagree 123456 -f - <<'EOF'
+pr-feedback agree 123456 -f - <<'EOF'
 In destructuring, `const { foo: foo } = obj` is equivalent to `const { foo } = obj`.
 Updated transform and added test coverage.
 EOF
