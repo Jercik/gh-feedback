@@ -197,7 +197,10 @@ fn missing_viewer_does_not_imply_a_default_login() -> Result<()> {
     let cli = Cli::new()?;
     cli.stub("fgj", "exit 0")?;
     let error = failure(cli.command(&["snapshot"]).args(TARGET).output()?)?;
-    assert!(error.contains("installed fgj does not print the stored login with 'fgj auth user'"));
+    assert!(
+        error.contains("installed fgj does not print the stored login with 'fgj auth user'"),
+        "{error}"
+    );
     Ok(())
 }
 
