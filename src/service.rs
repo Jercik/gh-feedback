@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::forge::Forge;
-use crate::model::{PriorReply, ReplyRef};
+use crate::model::{Issue, PriorReply, ReplyRef};
 use client::Service;
 
 const ULID: &str = "[0-9A-HJKMNP-TV-Z]{26}";
@@ -51,17 +51,29 @@ pub fn parse_finding(user_id: Option<i64>, path: &str, body: &str) -> Option<Fin
 
 pub fn review(forge: &Forge) -> Result<Value> {
     let issues = forge.issues()?;
-    let summary = report::summary(&issues);
+    review_document(&forge.host, &forge.slug, forge.pr, &issues, |review_id| {
+        Service::connect(&forge.host, &forge.slug)?.facts(review_id)
+    })
+}
+
+fn review_document(
+    host: &str,
+    slug: &str,
+    pr: u64,
+    issues: &[Issue],
+    facts: impl FnOnce(&str) -> Result<Value>,
+) -> Result<Value> {
+    let summary = report::summary(issues);
     let review = match summary.as_ref().and_then(|s| s.stamp.as_ref()) {
-        Some(stamp) => Service::connect(&forge.host, &forge.slug)?.facts(stamp.review_id)?,
+        Some(stamp) => facts(stamp.review_id)?,
         None => Value::Null,
     };
     Ok(json!({
         "schema": "pr-feedback.review",
         "version": 1,
-        "host": forge.host,
-        "slug": forge.slug,
-        "pr": forge.pr,
+        "host": host,
+        "slug": slug,
+        "pr": pr,
         "summary": summary,
         "review": review,
     }))

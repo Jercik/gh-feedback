@@ -2,6 +2,8 @@ use super::*;
 use httpmock::prelude::*;
 use serde_json::json;
 
+use crate::model::{Issue, User};
+
 const COMMENT: &str = "<!-- review:claim:01M71ZA6QAKR3HA7G41W0553BP -->\r\n**High** Title\r\n\r\nclaim `01M71ZA6QAKR3HA7G41W0553BP` of review `01M71ZA6QAKR3HA7G41W0553BN`\r\n";
 
 #[test]
@@ -51,16 +53,19 @@ pub(super) fn service(server: &MockServer) -> Service {
 
 #[test]
 fn review_without_a_summary_reports_null_facts() -> Result<()> {
-    let server = MockServer::start();
-    server.mock(|when, then| {
-        when.method(GET)
-            .path("/api/v1/repos/owner/repo/issues/7/comments");
-        then.json_body(
-            json!([{"id": 5, "user": {"id": 2, "login": "human"}, "body": "Looks fine"}]),
-        );
-    });
+    let human_comment = Issue {
+        id: 5,
+        user: User {
+            id: Some(2),
+            login: Some("human".into()),
+        },
+        body: "Looks fine".into(),
+        ..Issue::default()
+    };
     assert_eq!(
-        review(&crate::forge::fixture(&server))?,
+        review_document("forge.test", "owner/repo", 7, &[human_comment], |_| {
+            unreachable!("no summary means no facts request")
+        })?,
         json!({
             "schema": "pr-feedback.review", "version": 1,
             "host": "forge.test", "slug": "owner/repo", "pr": 7,
@@ -72,17 +77,19 @@ fn review_without_a_summary_reports_null_facts() -> Result<()> {
 
 #[test]
 fn skipped_review_retains_the_summary_without_fetching_facts() -> Result<()> {
-    let server = MockServer::start();
-    server.mock(|when, then| {
-        when.method(GET)
-            .path("/api/v1/repos/owner/repo/issues/7/comments");
-        then.json_body(json!([{
-            "id": 6, "user": {"id": -2, "login": "actions"},
-            "body": "<!-- review:summary -->\nSkipped: fork PR"
-        }]));
-    });
+    let skipped_summary = Issue {
+        id: 6,
+        user: User {
+            id: Some(-2),
+            login: Some("actions".into()),
+        },
+        body: "<!-- review:summary -->\nSkipped: fork PR".into(),
+        ..Issue::default()
+    };
     assert_eq!(
-        review(&crate::forge::fixture(&server))?,
+        review_document("forge.test", "owner/repo", 7, &[skipped_summary], |_| {
+            unreachable!("a summary without a stamp means no facts request")
+        })?,
         json!({
             "schema": "pr-feedback.review", "version": 1,
             "host": "forge.test", "slug": "owner/repo", "pr": 7,
