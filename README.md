@@ -2,7 +2,7 @@
 
 Source: https://code.j4k.dev/j4k-oss/pr-feedback. Open issues and pull requests on the Forge.
 
-Semantic CLI for pull request feedback workflow. Provides workflow-oriented commands for handling reviews, threads, and comments on a pull request: the current branch's by default, or any PR you name. Operates on Forgejo pull requests on `code.j4k.dev`, using `fgj` and REST.
+`pr-feedback` shows which review feedback on a Forgejo pull request still needs attention and lets you reply to, resolve or reject each item. It reads the current branch's pull request unless you name another with `--pr`, and talks to `code.j4k.dev` through `fgj` and REST.
 
 ## Installation
 
