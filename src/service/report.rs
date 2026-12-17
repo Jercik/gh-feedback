@@ -194,11 +194,14 @@ mod tests {
                 updated_at: Some("2026-11-10T05:36:22Z".into()),
                 ..issue(4, -2, body)
             },
-            issue(
-                10,
-                -2,
-                &body.replace("01M71ZA6QAKR3HA7G41W0553BN", "01M71ZA6QAKR3HA7G41W0553BP"),
-            ),
+            Issue {
+                updated_at: Some("2026-11-12T05:36:22Z".into()),
+                ..issue(
+                    10,
+                    -2,
+                    &body.replace("01M71ZA6QAKR3HA7G41W0553BN", "01M71ZA6QAKR3HA7G41W0553BP"),
+                )
+            },
         ];
         assert_eq!(
             json!(summary(&issues)),
