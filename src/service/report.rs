@@ -95,27 +95,36 @@ struct Claim {
     anchor: Anchor,
 }
 
+fn pass_state(
+    mut passes: Vec<Pass>,
+    fetch_coverage: impl FnOnce(&str) -> Result<Coverage>,
+) -> Result<Value> {
+    let Some(Pass { id, sealed_at }) = passes.pop() else {
+        return Ok(json!({"state": "none"}));
+    };
+    let Some(sealed_at) = sealed_at else {
+        return Ok(json!({"state": "pending", "id": id}));
+    };
+    let coverage = fetch_coverage(&id)?;
+    Ok(json!({
+        "state": "sealed",
+        "id": id,
+        "sealedAt": sealed_at,
+        "complete": coverage.complete,
+        "slots": coverage.slots,
+    }))
+}
+
 impl Service {
     fn newest_pass(&self, review_id: &str) -> Result<Value> {
-        let mut response: Passes =
+        let response: Passes =
             self.request(&format!("/v1/reviews/{review_id}/passes"), Get(&[]))?;
-        let Some(Pass { id, sealed_at }) = response.passes.pop() else {
-            return Ok(json!({"state": "none"}));
-        };
-        let Some(sealed_at) = sealed_at else {
-            return Ok(json!({"state": "pending", "id": id}));
-        };
-        let coverage: Coverage = self.request(
-            &format!("/v1/reviews/{review_id}/coverage"),
-            Get(&[("pass_id", &id)]),
-        )?;
-        Ok(json!({
-            "state": "sealed",
-            "id": id,
-            "sealedAt": sealed_at,
-            "complete": coverage.complete,
-            "slots": coverage.slots,
-        }))
+        pass_state(response.passes, |id| {
+            self.request(
+                &format!("/v1/reviews/{review_id}/coverage"),
+                Get(&[("pass_id", id)]),
+            )
+        })
     }
 
     fn claims(&self, review_id: &str, destination: &str) -> Result<Vec<Value>> {
@@ -215,22 +224,21 @@ mod tests {
 
     #[test]
     fn absent_and_unsealed_passes_have_no_coverage() {
-        let server = MockServer::start();
-        server.mock(|when, then| {
-            when.path("/v1/reviews/R/passes");
-            then.json_body(json!({"passes":[]}));
-        });
-        server.mock(|when, then| {
-            when.path("/v1/reviews/S/passes");
-            then.json_body(json!({"passes": [
-                {"id": "OLD", "sealed_at": "yesterday"},
-                {"id": "NEW", "sealed_at": null},
-            ]}));
-        });
-        let api = service(&server);
-        assert_eq!(api.newest_pass("R").unwrap(), json!({"state":"none"}));
+        let pass = |id: &str, sealed_at: Option<&str>| Pass {
+            id: id.into(),
+            sealed_at: sealed_at.map(Into::into),
+        };
+        let no_coverage = |_: &str| -> Result<Coverage> { Err(anyhow!("coverage was fetched")) };
         assert_eq!(
-            api.newest_pass("S").unwrap(),
+            pass_state(vec![], no_coverage).unwrap(),
+            json!({"state":"none"})
+        );
+        assert_eq!(
+            pass_state(
+                vec![pass("OLD", Some("yesterday")), pass("NEW", None)],
+                no_coverage
+            )
+            .unwrap(),
             json!({"state":"pending","id":"NEW"})
         );
     }
