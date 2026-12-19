@@ -57,6 +57,10 @@ fn failure(output: Output) -> Result<String> {
     Ok(String::from_utf8(output.stderr)?)
 }
 
+fn assert_reports(error: &str, expected: &str) {
+    assert!(error.contains(expected), "{error}");
+}
+
 #[test]
 fn missing_message_does_not_read_an_open_pipe_or_inspect_checkout() -> Result<()> {
     let cli = Cli::new()?;
@@ -66,7 +70,10 @@ fn missing_message_does_not_read_an_open_pipe_or_inspect_checkout() -> Result<()
         .spawn()?;
     let _hold_open = child.stdin.take().unwrap();
     let error = failure(finish(child)?)?;
-    assert!(error.contains("Missing reply message. Provide -m/--message or -f/--body-file"));
+    assert_reports(
+        &error,
+        "Missing reply message. Provide -m/--message or -f/--body-file",
+    );
     Ok(())
 }
 
@@ -77,7 +84,7 @@ fn empty_message_does_not_fall_back_to_interactive_input() -> Result<()> {
             .command(&["ask", "401", "-i", "-m", " "])
             .output()?,
     )?;
-    assert!(error.contains("Empty question message."));
+    assert_reports(&error, "Empty question message.");
     Ok(())
 }
 
@@ -91,15 +98,18 @@ fn explicit_stdin_overrides_message_and_passes_nul_to_validation() -> Result<()>
         .spawn()?;
     child.stdin.take().unwrap().write_all(b"text\x03\0\r\n")?;
     let error = failure(finish(child)?)?;
-    assert!(error.contains("rationale and must contain 1-16384 UTF-16 code units without NUL."));
-    assert!(!error.contains("Enter your reply"));
+    assert_reports(
+        &error,
+        "rationale and must contain 1-16384 UTF-16 code units without NUL.",
+    );
+    assert!(!error.contains("Enter your reply"), "{error}");
     Ok(())
 }
 
 #[test]
 fn unsafe_integer_is_not_rounded_to_a_different_item() -> Result<()> {
     let error = failure(Cli::new()?.command(&["ack", "9007199254740993"]).output()?)?;
-    assert!(error.contains("Invalid ID \"9007199254740993\"."));
+    assert_reports(&error, "Invalid ID \"9007199254740993\".");
     Ok(())
 }
 
@@ -110,7 +120,7 @@ fn write_commands_reject_viewer_override() -> Result<()> {
             .command(&["ack", "401", "--viewer", "dev"])
             .output()?,
     )?;
-    assert!(error.contains("unknown option '--viewer'"));
+    assert_reports(&error, "unknown option '--viewer'");
     Ok(())
 }
 
@@ -121,7 +131,7 @@ fn invalid_viewer_is_rejected_before_target_discovery() -> Result<()> {
             .command(&["summary", "--viewer", "dev/other"])
             .output()?,
     )?;
-    assert!(error.contains("Not a valid Forgejo login."));
+    assert_reports(&error, "Not a valid Forgejo login.");
     Ok(())
 }
 
@@ -132,7 +142,7 @@ fn passing_repo_without_pr_never_uses_a_local_branch() -> Result<()> {
             .command(&["summary", "--repo", "owner/repo"])
             .output()?,
     )?;
-    assert!(error.contains("--repo requires --pr"));
+    assert_reports(&error, "--repo requires --pr");
     Ok(())
 }
 
@@ -145,8 +155,8 @@ fn missing_git_override_reports_the_remedy() -> Result<()> {
             .env("PR_FEEDBACK_GIT_PATH", "./absent")
             .output()?,
     )?;
-    assert!(error.contains("Required dependency 'git' not found."));
-    assert!(error.contains("PR_FEEDBACK_GIT_PATH=/path/to/git"));
+    assert_reports(&error, "Required dependency 'git' not found.");
+    assert_reports(&error, "PR_FEEDBACK_GIT_PATH=/path/to/git");
     Ok(())
 }
 
@@ -168,7 +178,10 @@ printf '%s\n' '{"provider":"github","apiHost":"api.github.com","slug":"owner/rep
             .env("PR_FEEDBACK_REPOQ_PATH", "./repoq-test")
             .output()?,
     )?;
-    assert!(error.contains("Unsupported git origin: repoq detected github at api.github.com."));
+    assert_reports(
+        &error,
+        "Unsupported git origin: repoq detected github at api.github.com.",
+    );
     Ok(())
 }
 
@@ -188,7 +201,10 @@ printf '%s\n' 'Usage: fgj auth' 'Available commands: token'
             .env("PR_FEEDBACK_FGJ_PATH", "./fgj-test")
             .output()?,
     )?;
-    assert!(error.contains("installed fgj does not print the stored login with 'fgj auth user'"));
+    assert_reports(
+        &error,
+        "installed fgj does not print the stored login with 'fgj auth user'",
+    );
     Ok(())
 }
 
@@ -197,9 +213,9 @@ fn missing_viewer_does_not_imply_a_default_login() -> Result<()> {
     let cli = Cli::new()?;
     cli.stub("fgj", "exit 0")?;
     let error = failure(cli.command(&["snapshot"]).args(TARGET).output()?)?;
-    assert!(
-        error.contains("installed fgj does not print the stored login with 'fgj auth user'"),
-        "{error}"
+    assert_reports(
+        &error,
+        "installed fgj does not print the stored login with 'fgj auth user'",
     );
     Ok(())
 }
@@ -219,7 +235,7 @@ printf '%s\n' '  '
             .args(TARGET)
             .output()?,
     )?;
-    assert!(error.contains("fgj auth token returned no token."));
+    assert_reports(&error, "fgj auth token returned no token.");
     Ok(())
 }
 
@@ -232,7 +248,7 @@ fn silent_token_failure_names_the_command_and_exit_status() -> Result<()> {
             .args(TARGET)
             .output()?,
     )?;
-    assert!(error.contains("fgj auth token --hostname 127.0.0.1:0 exited 3"));
+    assert_reports(&error, "fgj auth token --hostname 127.0.0.1:0 exited 3");
     Ok(())
 }
 
