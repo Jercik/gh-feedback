@@ -121,11 +121,11 @@ fn complete_passes_cross_empty_review_pages_and_keep_drafts_unactionable() -> Re
             {"id":403,"body":"> Replying to review comment #301\n\nStill a draft","user":{"login":"maintainer"}}
         ]),
     );
-    get(
-        &server,
-        "repos/owner/repo/issues/comments/100/reactions",
-        json!([{"content":"+1","user":{"login":"maintainer"}}]),
-    );
+    let reactions = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v1/repos/owner/repo/issues/comments/100/reactions");
+        then.json_body(json!([{"content":"+1","user":{"login":"maintainer"}}]));
+    });
     get(
         &server,
         "repos/owner/repo/issues/comments/201/reactions",
@@ -150,7 +150,8 @@ fn complete_passes_cross_empty_review_pages_and_keep_drafts_unactionable() -> Re
         json!([]),
     );
     let snapshot = snapshot::snapshot(&fixture(&server), None)?;
-    let wire = serde_json::to_value(&snapshot)?;
+    let wire: Value = serde_json::from_str(&display::snapshot(&snapshot, false)?)?;
+    assert!(wire.get("summary").is_none());
     assert_eq!(wire["schema"], "pr-feedback.snapshot");
     assert_eq!(wire["version"], 1);
     assert_eq!(wire["viewer"], "maintainer");
@@ -189,6 +190,13 @@ fn complete_passes_cross_empty_review_pages_and_keep_drafts_unactionable() -> Re
         ])
     );
     let summary: Value = serde_json::from_str(&display::summary(&snapshot, false, true, false)?)?;
+    let mut combined: Value = serde_json::from_str(&display::snapshot(&snapshot, true)?)?;
+    assert_eq!(
+        combined.as_object_mut().unwrap().remove("summary"),
+        Some(summary.clone())
+    );
+    assert_eq!(combined, wire);
+    reactions.assert_calls(2);
     assert_eq!(summary["items"][2]["responses"][0]["body"], "Fixed first");
     assert_eq!(summary["items"][3]["responses"], json!([]));
     assert_eq!(summary["items"][4]["responses"][0]["body"], "Which case?");

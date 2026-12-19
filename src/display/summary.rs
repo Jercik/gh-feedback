@@ -274,20 +274,44 @@ impl Summary<'_> {
     }
 }
 
+fn project(snapshot: &Snapshot, hide_resolved: bool) -> Result<Option<Summary<'_>>> {
+    if !snapshot.stable {
+        return Ok(None);
+    }
+    Ok(Some(Summary {
+        pr_number: snapshot.pr,
+        pr_url: &snapshot.pull.html_url,
+        pr_title: &snapshot.pull.title,
+        items: items(&snapshot.comments, hide_resolved)?,
+    }))
+}
+
+pub fn snapshot(data: &Snapshot, with_summary: bool) -> Result<String> {
+    #[derive(Serialize)]
+    struct Document<'a> {
+        #[serde(flatten)]
+        snapshot: &'a Snapshot,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        summary: Option<Summary<'a>>,
+    }
+    Ok(serde_json::to_string_pretty(&Document {
+        snapshot: data,
+        summary: if with_summary {
+            project(data, false)?
+        } else {
+            None
+        },
+    })?)
+}
+
 pub fn summary(
     snapshot: &Snapshot,
     hide_resolved: bool,
     json: bool,
     porcelain: bool,
 ) -> Result<String> {
-    if !snapshot.stable {
+    let Some(summary) = project(snapshot, hide_resolved)? else {
         bail!("Feedback changed between complete passes; rerun summary or inspect snapshot.");
-    }
-    let summary = Summary {
-        pr_number: snapshot.pr,
-        pr_url: &snapshot.pull.html_url,
-        pr_title: &snapshot.pull.title,
-        items: items(&snapshot.comments, hide_resolved)?,
     };
     Ok(if json {
         serde_json::to_string_pretty(&summary)?

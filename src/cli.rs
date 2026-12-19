@@ -144,7 +144,8 @@ Unix pipeline examples:
         .subcommand(read("summary").about("Get PR feedback with semantic status")
             .arg(Arg::new("hide-resolved").long("hide-resolved").action(ArgAction::SetTrue).help("Exclude resolved items"))
             .arg(flag("porcelain",'p',"Output as TSV (auto-detected when stdout is not a TTY)")).arg(json.clone()))
-        .subcommand(read("snapshot").about("Read complete PR feedback twice; JSON, exit 0 stable or 3 unstable"))
+        .subcommand(read("snapshot").about("Read complete PR feedback twice; JSON, exit 0 stable or 3 unstable")
+            .arg(Arg::new("with-summary").long("with-summary").action(ArgAction::SetTrue).help("Include the summary --json result in stable snapshots")))
         .subcommand(command("review").about("Read the review service's facts for the PR's summary report; JSON"))
         .subcommand(item("detail").about("Fetch full content of a feedback item").arg(json))
         .subcommands(Verb::ALL.map(action))
@@ -277,7 +278,10 @@ pub fn run() -> Result<u8> {
             }
             let data = snapshot::snapshot(&forge, viewer)?;
             if verb == "snapshot" {
-                println!("{}", serde_json::to_string_pretty(&data)?);
+                println!(
+                    "{}",
+                    display::snapshot(&data, args.get_flag("with-summary"))?
+                );
                 if !data.stable {
                     return Ok(3);
                 }

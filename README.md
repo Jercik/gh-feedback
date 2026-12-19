@@ -220,6 +220,11 @@ emits a valid but unstable document that must not be treated as settlement.
 Fetch or schema failures exit nonzero without a snapshot. Requests and token
 acquisition have a 15-second timeout; progress and errors use stderr.
 
+Use `pr-feedback snapshot --with-summary` to get both views without fetching
+feedback again. A stable snapshot includes a top-level `summary` object with
+the same output as `summary --json` for that viewer. An unstable snapshot
+omits `summary` and still exits 3.
+
 Published review bodies use the native backing comment ID from their PR-scoped
 `html_url`; the review entity ID is provenance, not an action target. Bodies with
 no backing anchor and unpublished records remain visible in snapshots but cannot

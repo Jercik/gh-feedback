@@ -2,7 +2,7 @@ mod detail;
 mod summary;
 
 pub use detail::detail;
-pub use summary::summary;
+pub use summary::{snapshot, summary};
 
 use crate::markers::{strip_issue, strip_thread};
 use crate::model::{Comments, Inline, Kind};

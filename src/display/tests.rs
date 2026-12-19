@@ -173,8 +173,13 @@ fn resolved_thread_without_final_reaction_stays_in_progress() {
 fn unstable_summary_reports_recovery_instead_of_partial_results() {
     let snapshot = Snapshot {
         stable: false,
+        diagnostics: vec!["changed".into()],
         ..example()
     };
+    let output: Value = serde_json::from_str(&super::snapshot(&snapshot, true).unwrap()).unwrap();
+    assert_eq!(output["stable"], false);
+    assert_eq!(output["diagnostics"], json!(["changed"]));
+    assert!(output.get("summary").is_none());
     assert_eq!(
         summary(&snapshot, false, true, false)
             .unwrap_err()
