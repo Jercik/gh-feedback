@@ -383,9 +383,9 @@ set -o pipefail
 pr-feedback summary --json | jq '.items[0]'
 ```
 
-## Agent Rule
+## Share the agent rule
 
-Add to your `CLAUDE.md` or `AGENTS.md`:
+Add the rule below to `AGENTS.md` in the repository root. For Claude Code, put `@AGENTS.md` on its own line in `CLAUDE.md` in the same directory. This imports the rule without a second copy.
 
 ```markdown
 # Rule: pr-feedback CLI Usage
