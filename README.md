@@ -8,7 +8,7 @@ Source: https://code.j4k.dev/j4k-oss/pr-feedback. Open issues and pull requests 
 
 Download the [release](https://code.j4k.dev/j4k-oss/pr-feedback/releases) for Apple Silicon macOS 15 or later or GNU Linux (x86-64 or ARM64). The executable runs without Node.js.
 
-To verify a Linux archive, create a directory beside `sha256sums.txt` named after the archive without `.tar.gz`. Save the archive in that directory. Run `sha256sum --check --ignore-missing sha256sums.txt` from the directory containing the checksum file and check that your archive is marked `OK`.
+To verify a Linux archive, save it beside the release's `sha256sums.txt`, run `sha256sum --check --ignore-missing sha256sums.txt` there and check that your archive is marked `OK`. For version 7.1.0 or earlier, that command reports `no file was verified`. Compare the hash that `sha256sum <archive>` prints with the one on the archive's line in `sha256sums.txt` instead.
 
 Extract `pr-feedback` into a directory on your `PATH`.
 
