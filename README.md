@@ -65,7 +65,7 @@ All of these provide the same `pr-feedback` command.
 
 - The Forgejo and review service HTTPS endpoints must use certificates trusted by the bundled public CA roots.
 - For checkout detection: [`repoq`](https://code.j4k.dev/j4k-oss/repoq) on `PATH`, Git with `user.name` and `user.email` configured, and an `origin` remote. Pass both `--repo` and `--pr` to skip checkout detection.
-- the j4k `fgj` build v0.6.1-j4k.4 or newer, logged in to the API host. `pr-feedback` takes the API token from `fgj auth token` and the viewer's login from `fgj auth user`, so a token limited to repository and issue scopes is enough. A reply or reaction that Forgejo reports as written by a different account fails, naming both logins.
+- The j4k `fgj` build v0.6.1-j4k.4 or newer, logged in to the API host. `pr-feedback` takes the API token from `fgj auth token` and the viewer's login from `fgj auth user`, so a token limited to repository and issue scopes is enough. A reply or reaction that Forgejo reports as written by a different account fails, naming both logins.
 
 ### Custom Paths
 
@@ -78,6 +78,8 @@ export PR_FEEDBACK_REPOQ_PATH=/path/to/repoq
 ```
 
 `PR_FEEDBACK_GIT_PATH` selects the Git executable for both `pr-feedback` and its call to `repoq forge --json`.
+
+### API Host
 
 `PR_FEEDBACK_FORGEJO_API_HOST` sets the API host for requests and `fgj` login lookup. The default is `code.j4k.dev`:
 
