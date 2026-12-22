@@ -195,8 +195,12 @@ in `snapshot` before retrying.
 
 If `agree` or `disagree` recorded the final reaction but failed to update the
 conversation, **do not repeat the command**.
-Check the native anchor. If the expected change did not land, retry only
-`fgj pr review resolve` or `fgj pr review unresolve`.
+Check the conversation’s `resolver` in `snapshot` instead:
+
+- After `agree`, if `resolver` is `null` and the conversation meets the
+  conditions above for resolving it, retry only `fgj pr review resolve`.
+- After `disagree`, if `resolver` still names you, retry only
+  `fgj pr review unresolve`.
 
 `summary --hide-resolved` hides settled inline findings even while an unsettled
 sibling keeps the conversation open. It hides every finding in a resolved
@@ -279,7 +283,7 @@ Stdout is one JSON document identified by `schema: "pr-feedback.review"` and `ve
 
 - `summary` is the PR's summary report comment (`commentId`, `updatedAt`, and its `stamp`), or `null` when the PR has none. When the wrapper has posted more than one, the earliest counts. `stamp` (`reviewId` and `head`) is `null` when the report names no commit, as in a skipped fork PR.
 - `review` is `null` when `summary` or its `stamp` is `null`; the service is not contacted then. Otherwise it holds the review `id`, the newest dispatch `pass`, and the `claims` that post no thread on the PR (`unadjudicated`, `ungrounded`, `groundingPending`), each complete.
-- `pass.state` is `none` (no pass was asked), `pending` (asked, not yet planned), or `sealed`. A pending or sealed pass carries its `id`. A sealed pass also adds `sealedAt`, `complete`, and one entry per `slots` item with `lens`, `part`, `arm`, `unitStatus`, and `completedWithLoss`.
+- `pass.state` is `none` (no pass was asked), `pending` (asked, not yet planned), or `sealed`. A pending or sealed pass carries its `id`. A sealed pass also has `sealedAt`, `complete`, and `slots`, an array whose entries have `lens`, `part`, `arm`, `unitStatus`, and `completedWithLoss`.
 
 Each claim has an `id`, a `title`, and a `path` (or `null` for no path). The CLI omits `severity` even when the service supplies it.
 
