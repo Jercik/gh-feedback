@@ -117,17 +117,6 @@ When uncertain, ask: "Would a thorough developer include this in the same PR?" I
 - Never mark an item `agreed` until the fix is pushed—the commit SHA proves the work is done
 - When marking an item `disagreed`, cite evidence: command output, doc links, or test results
 
-## Reviewer context limitations
-
-Reviewers often lack critical context about your project's architecture, constraints, design decisions, and history. This context asymmetry means well-intentioned feedback may be:
-
-- Based on incorrect assumptions about how the project works
-- Applying patterns that don't fit your specific situation
-- Citing external library/tool behavior that's outdated or misremembered
-- Suggesting "best practices" that conflict with your actual requirements
-
-**Don't accept feedback at face value.** When a reviewer makes a claim—especially about external projects, libraries, or tools—verify it independently before acting. Your deeper project knowledge means you're better positioned to judge whether feedback applies to your situation.
-
 # Task
 
 ## 1. Learn the tool
