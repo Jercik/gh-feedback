@@ -33,7 +33,7 @@ Feedback comes from two distinct review workflows with different handling:
 
 ### Code reviews ("_Code review by..._")
 
-Code reviews focus on implementation details: correctness, error handling, performance, and code quality. Process these using your best judgment—fix valid issues, disagree with evidence when incorrect, or acknowledge bot noise.
+Code reviews focus on implementation details: correctness, error handling, performance, and code quality. Process these using your best judgment—fix valid issues, reject incorrect findings with evidence, or acknowledge bot noise.
 
 ### Approach reviews ("_Approach review by..._")
 
@@ -180,7 +180,7 @@ Run `pr-feedback start <id>` to mark the item as `in-progress`.
 
    **For claims about your codebase:**
    - Check if the code still exists or was already fixed
-   - For most claims write a minimal test script to verify and reproduce directly if possible
+   - Where possible, reproduce the claim with a minimal test script
 
    **For claims about external projects, libraries, or tools:**
 
@@ -206,7 +206,7 @@ Run `pr-feedback start <id>` to mark the item as `in-progress`.
 
    **Evaluation after verification:**
    - If the source code confirms the reviewer's claim: consider their feedback valid
-   - If the source code contradicts their claim: disagree with evidence citing the actual implementation
+   - If the source code contradicts their claim: reject it, citing the actual implementation
    - If the behavior is ambiguous or version-dependent: note this nuance in your response
 
 ### Resolve
