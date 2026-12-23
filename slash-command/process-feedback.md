@@ -61,7 +61,7 @@ Approach reviews are usually high-level reviews questioning whether the PR uses 
 
 ## Disagreement with proactive improvement
 
-When you disagree with a reviewer's assessment, their confusion signals that the code or documentation could be clearer—even if the review is technically incorrect. Before rejecting a finding, consider whether a small improvement would prevent future confusion:
+When you disagree with a reviewer's assessment, their confusion signals that the code or documentation could be clearer—even if the review is technically incorrect. Before rejecting a finding, consider whether a small improvement would prevent future confusion. If one is warranted, make and push it before rejecting, and cite it with your evidence in the reply.
 
 ### Improvement options (in order of preference)
 
@@ -128,8 +128,6 @@ Reviewers often lack critical context about your project's architecture, constra
 
 **Don't accept feedback at face value.** When a reviewer makes a claim—especially about external projects, libraries, or tools—verify it independently before acting. Your deeper project knowledge means you're better positioned to judge whether feedback applies to your situation.
 
-**Claims about external projects require source verification.** Documentation can be outdated, blog posts can be wrong, and reviewers can misremember. The source code is the ultimate source of truth. When a reviewer claims "library X does Y" or "tool Z works this way," verify by examining the actual codebase.
-
 # Task
 
 ## 1. Learn the tool
@@ -188,7 +186,7 @@ Run `pr-feedback start <id>` to mark the item as `in-progress`.
 
    When a reviewer claims something about an external project's behavior, API, or implementation, verify by examining the actual source code—not just documentation or your memory.
 
-   Use parallel subagents to check out and explore the relevant repository:
+   Use subagents, in parallel across projects, to check out and explore each relevant repository:
    1. **Identify the repository:** Determine the GitHub repository for the external project (e.g., `facebook/react`, `vercel/next.js`)
 
    2. **Clone to a temporary directory:** Spawn a subagent to clone the repository to a unique temp directory:
@@ -206,8 +204,6 @@ Run `pr-feedback start <id>` to mark the item as `in-progress`.
 
    4. **Document findings:** The subagent should report what it found with specific file paths and line numbers from the source code
 
-   Run multiple subagents in parallel when verifying claims about different projects to minimize wait time.
-
    **Evaluation after verification:**
    - If the source code confirms the reviewer's claim: consider their feedback valid
    - If the source code contradicts their claim: disagree with evidence citing the actual implementation
@@ -219,7 +215,7 @@ Apply one of the resolution commands from the Reference section based on your an
 
 **For fixes:** Push the changes first, then run the `agree` command with the commit SHA in the reply.
 
-**For disagreements:** Consider whether a clarification would prevent the same misunderstanding. If so, make and push the improvement first. Use the command in "Resolution commands" for the finding. Cite your evidence and any clarification you pushed. If no clarification is warranted, cite the evidence alone.
+**For disagreements:** Follow "Disagreement with proactive improvement" before running the command.
 
 ## 5. Update PR metadata if needed
 

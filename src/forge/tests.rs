@@ -119,7 +119,7 @@ fn complete_passes_cross_empty_review_pages_and_keep_drafts_unactionable() -> Re
             {"id":401,"body":"Issue finding"},
             {"id":402,"body":"> Replying to comment #401\n\nWhich case?","user":{"login":"maintainer"}},
             {"id":403,"body":"> Replying to review comment #301\n\nStill a draft","user":{"login":"maintainer"}},
-            {"id":404,"user":{"id":-2,"login":"forgejo-actions"},"body":"<!-- review:claim:01M71ZA6QAKR3HA7G41W0553BP -->\nclaim `01M71ZA6QAKR3HA7G41W0553BP` of review `01M71ZA6QAKR3HA7G41W0553BN`"}
+            {"id":404,"user":{"id":-2,"login":"forgejo-actions"},"body":crate::service::FINDING_BODY}
         ]),
     );
     let reactions = server.mock(|when, then| {

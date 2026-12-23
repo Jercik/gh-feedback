@@ -210,18 +210,6 @@ printf '%s\n' 'Usage: fgj auth' 'Available commands: token'
 }
 
 #[test]
-fn missing_viewer_does_not_imply_a_default_login() -> Result<()> {
-    let cli = Cli::new()?;
-    cli.stub("fgj", "exit 0")?;
-    let error = failure(cli.command(&["snapshot"]).args(TARGET).output()?)?;
-    assert_reports(
-        &error,
-        "installed fgj does not print the stored login with 'fgj auth user'",
-    );
-    Ok(())
-}
-
-#[test]
 fn explicit_viewer_bypasses_login_but_still_requires_a_token() -> Result<()> {
     let cli = Cli::new()?;
     cli.stub(

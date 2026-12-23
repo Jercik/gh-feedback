@@ -18,6 +18,9 @@ use client::Service;
 
 const ULID: &str = "[0-9A-HJKMNP-TV-Z]{26}";
 
+#[cfg(test)]
+pub const FINDING_BODY: &str = "<!-- review:claim:01M71ZA6QAKR3HA7G41W0553BP -->\nclaim `01M71ZA6QAKR3HA7G41W0553BP` of review `01M71ZA6QAKR3HA7G41W0553BN`";
+
 pub fn is_actions(user_id: Option<i64>) -> bool {
     user_id == Some(-2)
 }

@@ -208,7 +208,7 @@ impl Item {
         let prior = ViewerState::for_viewer(
             forge.required_reactions(self.id)?,
             forge.viewer()?,
-            self.service_finding().as_ref(),
+            self.service_finding().is_some(),
         );
         Ok(StatusTransition {
             item: self,

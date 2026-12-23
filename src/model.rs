@@ -364,18 +364,14 @@ impl ViewerState {
             .collect()
     }
 
-    pub fn for_viewer(
-        reactions: Vec<Reaction>,
-        viewer: &str,
-        finding: Option<&crate::service::Finding>,
-    ) -> Self {
+    pub fn for_viewer(reactions: Vec<Reaction>, viewer: &str, dismissible: bool) -> Self {
         let mut contents: Vec<_> = reactions
             .into_iter()
             .filter(|r| r.user.login.as_deref() == Some(viewer))
             .map(|r| r.content)
             .collect();
         contents.sort();
-        Self::from_reactions(contents, finding.is_some())
+        Self::from_reactions(contents, dismissible)
     }
     fn from_reactions(contents: Vec<String>, dismissible: bool) -> Self {
         use Status::*;

@@ -108,12 +108,12 @@ fn pass(forge: &Forge, viewer: &str, pass: usize) -> Result<(Pull, Comments, Vec
         "pass {pass}: reviews complete (X-Total-Count {})",
         comments.reviews.total_count
     );
-    let finding = |id, service_finding: Option<&crate::service::Finding>| -> Result<FindingState> {
-        Ok(ViewerState::for_viewer(forge.required_reactions(id)?, viewer, service_finding).into())
+    let finding = |id, dismissible: bool| -> Result<FindingState> {
+        Ok(ViewerState::for_viewer(forge.required_reactions(id)?, viewer, dismissible).into())
     };
     for r in &mut comments.reviews.records {
         if let Some(id) = r.backing_comment_id {
-            r.finding = finding(id, None)?;
+            r.finding = finding(id, false)?;
         }
     }
     for c in comments
@@ -122,12 +122,12 @@ fn pass(forge: &Forge, viewer: &str, pass: usize) -> Result<(Pull, Comments, Vec
         .flat_map(|group| &mut group.comments)
     {
         if c.kind == Kind::Finding {
-            c.finding = finding(c.id, c.service_finding.as_ref())?;
+            c.finding = finding(c.id, c.service_finding.is_some())?;
         }
     }
     for c in &mut comments.issue_comments.records {
         if c.kind == Kind::Finding {
-            c.finding = finding(c.id, c.service_finding().as_ref())?;
+            c.finding = finding(c.id, c.service_finding().is_some())?;
         }
     }
     verbose!(

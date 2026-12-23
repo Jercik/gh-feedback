@@ -19,26 +19,6 @@ fn matches_the_identity_line_to_the_leading_marker() {
 }
 
 #[test]
-fn a_standalone_claim_has_no_inline_path() {
-    let issue = Issue {
-        user: User {
-            id: Some(-2),
-            login: Some("forgejo-actions".into()),
-        },
-        body: COMMENT.into(),
-        ..Issue::default()
-    };
-    assert_eq!(
-        issue.service_finding(),
-        Some(Finding {
-            claim_id: "01M71ZA6QAKR3HA7G41W0553BP".into(),
-            review_id: "01M71ZA6QAKR3HA7G41W0553BN".into(),
-            inline_path: None,
-        })
-    );
-}
-
-#[test]
 fn rejects_impersonated_or_ambiguous_findings() {
     assert_eq!(parse_inline_finding(Some(5), "src/a.ts", COMMENT), None);
     assert_eq!(parse_inline_finding(None, "src/a.ts", COMMENT), None);

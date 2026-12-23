@@ -189,8 +189,10 @@ fn marked_comment(review: &Review, native_id: Option<u64>) -> Inline {
     serde_json::from_value::<RawInline>(json!({
         "id": 21, "path":"src/a","pull_request_review_id": native_id,
         "user":{"id":-2,"login":"actions"},
-        "body":"<!-- review:claim:01M71ZA6QAKR3HA7G41W0553BP -->\nclaim `01M71ZA6QAKR3HA7G41W0553BP` of review `01M71ZA6QAKR3HA7G41W0553BN`"
-    })).unwrap().normalize(review, "me")
+        "body":crate::service::FINDING_BODY
+    }))
+    .unwrap()
+    .normalize(review, "me")
 }
 
 fn actions_review() -> Review {
@@ -201,7 +203,7 @@ fn actions_review() -> Review {
 fn hooray_status(comment: &Inline) -> Status {
     let reaction =
         serde_json::from_value(json!({"content":"hooray","user":{"login":"me"}})).unwrap();
-    ViewerState::for_viewer(vec![reaction], "me", comment.service_finding.as_ref()).status
+    ViewerState::for_viewer(vec![reaction], "me", comment.service_finding.is_some()).status
 }
 
 #[test]

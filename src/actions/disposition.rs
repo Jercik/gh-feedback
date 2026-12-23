@@ -234,11 +234,9 @@ mod standalone {
     use httpmock::prelude::*;
     use serde_json::json;
 
-    const BODY: &str = "<!-- review:claim:01M71ZA6QAKR3HA7G41W0553BP -->\n**Finding** — Incorrect default\n\nclaim `01M71ZA6QAKR3HA7G41W0553BP` of review `01M71ZA6QAKR3HA7G41W0553BN`\nhead `0123456789abcdef0123456789abcdef01234567`\n\n> whole subject";
-
     fn comment(author: i64) -> Item {
         let issue = serde_json::from_value(json!({
-            "id":401, "user":{"id":author,"login":"forgejo-actions"}, "body":BODY
+            "id":401, "user":{"id":author,"login":"forgejo-actions"}, "body":crate::service::FINDING_BODY
         }))
         .unwrap();
         Item {

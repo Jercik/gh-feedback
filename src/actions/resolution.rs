@@ -119,7 +119,7 @@ fn plan(forge: &Forge, id: u64, outcome: Status) -> Result<Plan> {
         let state = ViewerState::for_viewer(
             forge.reactions_or_empty_on_404(c.id)?,
             forge.viewer()?,
-            c.service_finding.as_ref(),
+            c.service_finding.is_some(),
         );
         if !state.status.settled() {
             return Ok(Plan::Skip(DEFERRED));
