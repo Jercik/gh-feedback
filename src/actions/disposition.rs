@@ -133,7 +133,7 @@ pub(super) fn dispose(
     let id = item.id;
     let plan = plan(kind);
     let finding = item
-        .service_finding(forge)?
+        .confirmed_service_finding(forge)?
         .with_context(|| (plan.missing_finding)(id))?;
     let transition = item.transition(forge)?;
     let access = (plan.check)(id, transition.status())?;
@@ -224,5 +224,62 @@ mod tests {
             warning.to_string(),
             "Warning: Reply #501 posted, but a later step failed: timeout\nRerun 'dismiss 301' with the same message to complete the missing steps. A retry may post another reply if it cannot identify the earlier one."
         );
+    }
+}
+
+#[cfg(test)]
+mod standalone {
+    use super::*;
+    use crate::forge::fixture;
+    use httpmock::prelude::*;
+    use serde_json::json;
+
+    const BODY: &str = "<!-- review:claim:01M71ZA6QAKR3HA7G41W0553BP -->\n**Finding** — Incorrect default\n\nclaim `01M71ZA6QAKR3HA7G41W0553BP` of review `01M71ZA6QAKR3HA7G41W0553BN`\nhead `0123456789abcdef0123456789abcdef01234567`\n\n> whole subject";
+
+    fn comment(author: i64) -> Item {
+        let issue = serde_json::from_value(json!({
+            "id":401, "user":{"id":author,"login":"forgejo-actions"}, "body":BODY
+        }))
+        .unwrap();
+        Item {
+            id: 401,
+            source: crate::actions::Source::Comment(Box::new(issue)),
+        }
+    }
+
+    #[test]
+    fn a_standalone_dismissal_can_be_reopened_with_an_existing_pr_reply() -> Result<()> {
+        let server = MockServer::start();
+        let forge = fixture(&server);
+        server.mock(|when, then| {
+            when.path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
+            then.json_body(json!([{"user":{"login":"maintainer"},"content":"hooray"}]));
+        });
+        server.mock(|when, then| {
+            when.path("/api/v1/repos/owner/repo/issues/7/comments");
+            then.json_body(json!([
+                {"id":402,"user":{"login":"maintainer"},"body":"> Replying to comment #401\n\nNew evidence"},
+                {"id":403,"user":{"login":"other"},"body":"> Replying to comment #401\n\nNew evidence"}
+            ]));
+        });
+        let item = comment(-2);
+        assert!(item.confirmed_service_finding(&forge)?.is_some());
+        let transition = item.transition(&forge)?;
+        assert_eq!(transition.status(), Status::Dismissed);
+        assert!(matches!(
+            (plan(Kind::Reopened).check)(401, transition.status())?,
+            Access::NewOrRecorded
+        ));
+        let replies = item.own_replies(&forge)?;
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].reference.id, 402);
+        assert_eq!(replies[0].text, "New evidence");
+        Ok(())
+    }
+
+    #[test]
+    fn a_human_copy_cannot_dismiss_a_claim() {
+        let item = comment(5);
+        assert_eq!(item.service_finding(), None);
     }
 }

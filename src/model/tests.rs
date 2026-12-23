@@ -201,7 +201,7 @@ fn actions_review() -> Review {
 fn hooray_status(comment: &Inline) -> Status {
     let reaction =
         serde_json::from_value(json!({"content":"hooray","user":{"login":"me"}})).unwrap();
-    ViewerState::for_viewer(vec![reaction], "me", Some(comment)).status
+    ViewerState::for_viewer(vec![reaction], "me", comment.service_finding.as_ref()).status
 }
 
 #[test]

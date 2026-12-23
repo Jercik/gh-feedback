@@ -52,8 +52,8 @@ Approach reviews are usually high-level reviews questioning whether the PR uses 
 | :----------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------- |
 | **Valid issue**                                                                                                    | Fix code, push, then: `pr-feedback agree <id> -m "Fixed in SHA"`                                               |
 | **Already fixed**                                                                                                  | `pr-feedback agree <id> -m "Already fixed in SHA"`                                                             |
-| **Disagree**                                                                                                       | See "Disagreement with proactive improvement" below                                                            |
-| **Incorrect review-service finding** (inline comment from the Actions identity starting with `<!-- review:claim:`) | `pr-feedback dismiss <id> -m "<evidence>"` instead of `disagree`; the service keeps it closed in later reviews |
+| **Incorrect review-service finding** (plain PR or inline comment from Actions starting with `<!-- review:claim:`) | `pr-feedback dismiss <id> -m "<evidence>"` instead of `disagree`; the service keeps it closed in later reviews |
+| **Other disagreements** | `pr-feedback disagree <id> -m "<evidence>"` |
 | **Need clarification**                                                                                             | `pr-feedback ask <id> -m "<your question>"`                                                                    |
 | **Bot noise/summary**                                                                                              | `pr-feedback ack <id>`                                                                                         |
 | **Duplicate**                                                                                                      | Same action and reply as original item                                                                         |
@@ -61,7 +61,7 @@ Approach reviews are usually high-level reviews questioning whether the PR uses 
 
 ## Disagreement with proactive improvement
 
-When you disagree with a reviewer's assessment, their confusion signals that the code or documentation could be clearer—even if the review is technically incorrect. Before marking an item as `disagreed`, consider whether a small improvement would prevent future confusion:
+When you disagree with a reviewer's assessment, their confusion signals that the code or documentation could be clearer—even if the review is technically incorrect. Before rejecting a finding, consider whether a small improvement would prevent future confusion:
 
 ### Improvement options (in order of preference)
 
@@ -78,20 +78,6 @@ When you disagree with a reviewer's assessment, their confusion signals that the
 - The reviewer misread or misunderstood something that's already clear
 - Adding a comment would be more confusing than helpful
 - The "clarification" would just be restating the obvious
-
-### Disagreement command format
-
-After making any improvements, run:
-
-```
-pr-feedback disagree <id> -m "<explanation>. Added clarification in <location> to prevent future confusion."
-```
-
-Or if no improvement was warranted:
-
-```
-pr-feedback disagree <id> -m "<evidence/reasoning>"
-```
 
 ## Scope decisions
 
@@ -233,13 +219,7 @@ Apply one of the resolution commands from the Reference section based on your an
 
 **For fixes:** Push the changes first, then run the `agree` command with the commit SHA in the reply.
 
-**For disagreements:** Before disagreeing, ask yourself: "Why did the reviewer think this was a problem?" If there's any ambiguity in the code or docs that could cause future confusion:
-
-1. Make a clarifying improvement (comment, rename, doc update, or restructure)
-2. Push the improvement
-3. Run `disagree` with an explanation that references the clarification
-
-This turns disagreements into opportunities to improve the codebase.
+**For disagreements:** Consider whether a clarification would prevent the same misunderstanding. If so, make and push the improvement first. Use the command in "Resolution commands" for the finding. Cite your evidence and any clarification you pushed. If no clarification is warranted, cite the evidence alone.
 
 ## 5. Update PR metadata if needed
 

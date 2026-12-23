@@ -85,20 +85,26 @@ impl Item {
             _ => None,
         }
     }
-    fn service_finding(&self, forge: &Forge) -> Result<Option<service::Finding>> {
-        let Some(comment) = self.inline() else {
-            return Ok(None);
-        };
-        let Some(finding) = &comment.service_finding else {
-            return Ok(None);
-        };
-        let id = comment.pull_request_review_id;
-        let review = forge.review(id)?;
-        ensure!(
-            review.id == id && review.is_published_actions_review(),
-            "Error: Could not confirm review #{id} as a published Actions review."
-        );
-        Ok(Some(finding.clone()))
+    fn service_finding(&self) -> Option<service::Finding> {
+        match &self.source {
+            Source::Thread { comments, index } => comments[*index].service_finding.clone(),
+            Source::Comment(comment) => comment.service_finding(),
+            Source::Review(_) => None,
+        }
+    }
+    fn confirmed_service_finding(&self, forge: &Forge) -> Result<Option<service::Finding>> {
+        let finding = self.service_finding();
+        if finding.is_some()
+            && let Some(comment) = self.inline()
+        {
+            let id = comment.pull_request_review_id;
+            let review = forge.review(id)?;
+            ensure!(
+                review.id == id && review.is_published_actions_review(),
+                "Error: Could not confirm review #{id} as a published Actions review."
+            );
+        }
+        Ok(finding)
     }
     fn found(&self) {
         let (kind, user) = match &self.source {
@@ -140,10 +146,9 @@ impl Item {
         forge.post_reply(review, body)
     }
     fn own_replies(&self, forge: &Forge) -> Result<Vec<PriorReply>> {
-        let Source::Thread { comments, index } = &self.source else {
-            bail!("Expected an inline finding");
-        };
-        if comments[*index].thread_review().is_some() {
+        if let Source::Thread { comments, index } = &self.source
+            && comments[*index].thread_review().is_some()
+        {
             let mut ids = HashMap::new();
             model::inline_roots(comments.iter(), &mut ids);
             return Ok(comments
@@ -203,7 +208,7 @@ impl Item {
         let prior = ViewerState::for_viewer(
             forge.required_reactions(self.id)?,
             forge.viewer()?,
-            self.inline(),
+            self.service_finding().as_ref(),
         );
         Ok(StatusTransition {
             item: self,

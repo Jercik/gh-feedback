@@ -364,17 +364,18 @@ impl ViewerState {
             .collect()
     }
 
-    pub fn for_viewer(reactions: Vec<Reaction>, viewer: &str, inline: Option<&Inline>) -> Self {
+    pub fn for_viewer(
+        reactions: Vec<Reaction>,
+        viewer: &str,
+        finding: Option<&crate::service::Finding>,
+    ) -> Self {
         let mut contents: Vec<_> = reactions
             .into_iter()
             .filter(|r| r.user.login.as_deref() == Some(viewer))
             .map(|r| r.content)
             .collect();
         contents.sort();
-        Self::from_reactions(
-            contents,
-            inline.is_some_and(|c| c.service_finding.is_some()),
-        )
+        Self::from_reactions(contents, finding.is_some())
     }
     fn from_reactions(contents: Vec<String>, dismissible: bool) -> Self {
         use Status::*;
@@ -472,7 +473,7 @@ impl RawInline {
         let service_finding = if self.pull_request_review_id == Some(review.id)
             && review.is_published_actions_review()
         {
-            crate::service::parse_finding(self.user.id, &self.path, &self.body)
+            crate::service::parse_inline_finding(self.user.id, &self.path, &self.body)
         } else {
             None
         };

@@ -160,7 +160,7 @@ pr-feedback agree 123456 -m 'Fixed' --dry-run --verbose
 | `start <id>`                               | Mark as work-in-progress (reopens the conversation if you resolved it, then adds 👀 `eyes`)                                                                                                                                               |
 | `agree <id> -m "..."`                      | Fixed (reply + 👍 `+1`; resolves its inline conversation, if any, when [ready](#conversation-resolution))                                                                                                                          |
 | `disagree <id> -m "..."`                   | Won't fix (reply + 👎 `-1`; leaves its inline conversation, if any, for the reviewer to resolve, reopening it only if you resolved it)                                                                                           |
-| `dismiss <id> -m "..."`                    | Reject a [review-service finding](#dismissing-review-service-findings) until reopened (reply + 🎉 `hooray`; resolves its inline conversation when [ready](#conversation-resolution))                                                       |
+| `dismiss <id> -m "..."`                    | Reject a [review-service finding](#dismissing-review-service-findings) until reopened (reply + 🎉 `hooray`; resolves its inline conversation, if any, when [ready](#conversation-resolution))                                                       |
 | `reopen <id> -m "..."`                     | Reconsider a dismissal (reply; records the reopening with the review service, then works like `start`)                                                                                                                               |
 | `ask <id> -m "..."`                        | Need clarification (reply + 😕 `confused`; conversation resolution unchanged)                                                                                                                                                             |
 | `ack <id>`                                 | Acknowledge noise (🚀 `rocket`; resolves its inline conversation, if any, when [ready](#conversation-resolution))                                                                                                                         |
@@ -297,7 +297,9 @@ The service address and capability token come from `REVIEW_SERVICE_URL` and `REV
 
 ### Dismissing review-service findings
 
-The review service posts its findings as inline review comments from the Actions identity. `dismiss` rejects one of them in a single command: it replies and records a `dismissed` disposition with the review service. That keeps the finding closed in later reviews until `reopen` reconsiders it. After confirming the disposition, `dismiss` adds the hooray reaction (🎉) and resolves the conversation when [ready](#conversation-resolution). On an item that is not a review-service finding, `dismiss` fails with `Error: #<id> is not a review-service finding; use 'disagree'.`
+You can dismiss or reopen a review-service finding whether Actions posted it as a plain PR comment or an inline review comment. Copying a finding into your own comment does not make it dismissible.
+
+`dismiss` replies to the finding and records a `dismissed` disposition with the review service. That keeps the finding closed in later reviews until `reopen` reconsiders it. After confirming the disposition, `dismiss` adds the hooray reaction (🎉) and resolves its inline conversation, if any, when [ready](#conversation-resolution). On an item that is not a review-service finding, `dismiss` fails with `Error: #<id> is not a review-service finding; use 'disagree'.`
 
 The command needs the same [service credentials](#review-service-facts) as `review`. `--dry-run` makes no writes and cannot confirm that the conversation will resolve. For an open conversation, the CLI checks whether sibling findings allow resolution only after recording the dismissal and adding the reaction. Once your dismissal completes, only `reopen` changes your status on the finding because it also reverses the service decision. You can still use `reply` to comment.
 
@@ -321,7 +323,7 @@ Status combines your reactions with resolution state:
 | `agreed`         | Fixed (👍; the conversation may stay open, see [Conversation resolution](#conversation-resolution))                    |
 | `disagreed`      | Won't fix (👎; `disagree` never resolves the conversation)                                                             |
 | `acknowledged`   | Noted, no action (🚀; the conversation may stay open)                                                                  |
-| `dismissed`      | Review-service finding rejected until reopened (🎉; resolves the conversation when [ready](#conversation-resolution))  |
+| `dismissed`      | Review-service finding rejected until reopened (🎉; resolves its inline conversation, if any, when [ready](#conversation-resolution))  |
 
 When a reply cannot thread under its item, `reply` and the outcome commands post a PR
 comment that starts with `> Replying to comment #<id>` (or `review #<id>`,
@@ -405,7 +407,7 @@ Before first use in a session, run `pr-feedback --help` and subcommand help (e.g
 
 A ready-made slash command is available in the repository at [`slash-command/process-feedback.md`](https://code.j4k.dev/j4k-oss/pr-feedback/src/branch/main/slash-command/process-feedback.md). The prompt works with Claude Code, Cursor, and other agents that support markdown-based commands.
 
-To install for Claude Code, download the file to your project's `.claude/commands/` directory. Then invoke with `/process-feedback`. The command works through the items in [the summary](#summary-output). It dismisses an incorrect review-service finding instead of disagreeing with it, which also records the dismissal with the review service.
+To install for Claude Code, download the file to your project's `.claude/commands/` directory. Then invoke with `/process-feedback`. The command works through the items in [the summary](#summary-output). For an incorrect review-service finding, it runs `dismiss` instead of `disagree` so the review service records the dismissal.
 
 ## License
 

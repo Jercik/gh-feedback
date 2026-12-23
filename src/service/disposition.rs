@@ -112,10 +112,13 @@ impl Service {
         );
         let claim = self
             .claim(&finding.review_id, &finding.claim_id)?
-            .filter(|claim| claim.anchor.path.as_deref() == Some(&finding.path))
-            .ok_or_else(|| {
-                anyhow!("Error: The finding's claim and path do not belong to its review.")
-            })?;
+            .ok_or_else(|| anyhow!("Error: The finding's claim does not belong to its review."))?;
+        if let Some(path) = &finding.inline_path {
+            ensure!(
+                claim.anchor.path.as_ref() == Some(path),
+                "Error: The finding's claim and path do not belong to its review."
+            );
+        }
         Ok(claim.disposition.current)
     }
 
@@ -279,7 +282,7 @@ mod tests {
         Finding {
             review_id: "R".into(),
             claim_id: "C1".into(),
-            path: "src/a.ts".into(),
+            inline_path: Some("src/a.ts".into()),
         }
     }
 
@@ -370,6 +373,15 @@ mod tests {
         };
         let old = reply(501, "Why", "2026-11-10T10:59:59Z");
         assert!(pending.reusable(vec![old]).is_none());
+        let standalone = Finding {
+            inline_path: None,
+            ..finding()
+        };
+        assert!(
+            api.current(&standalone)?
+                .unwrap()
+                .matches(Kind::Reopened, "New evidence")
+        );
         let wrong_repo = Service::new(
             "forge.test",
             "owner/other",
@@ -384,7 +396,7 @@ mod tests {
             "Error: The finding's review belongs to owner/repo on forge.test, not owner/other on forge.test."
         );
         let other = Finding {
-            path: "src/b.ts".into(),
+            inline_path: Some("src/b.ts".into()),
             ..finding()
         };
         let wrong_path = api.current(&other).err().unwrap();

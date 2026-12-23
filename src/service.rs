@@ -26,15 +26,32 @@ pub fn is_actions(user_id: Option<i64>) -> bool {
 pub struct Finding {
     claim_id: String,
     review_id: String,
-    path: String,
+    inline_path: Option<String>,
 }
 
-pub fn parse_finding(user_id: Option<i64>, path: &str, body: &str) -> Option<Finding> {
+impl Issue {
+    pub fn service_finding(&self) -> Option<Finding> {
+        parse_finding(self.user.id, &self.body)
+    }
+}
+
+pub fn parse_inline_finding(user_id: Option<i64>, path: &str, body: &str) -> Option<Finding> {
+    if path.is_empty() {
+        return None;
+    }
+    let finding = parse_finding(user_id, body)?;
+    Some(Finding {
+        inline_path: Some(path.to_owned()),
+        ..finding
+    })
+}
+
+fn parse_finding(user_id: Option<i64>, body: &str) -> Option<Finding> {
     static MARKER: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(&format!(r"^<!-- review:claim:({ULID}) -->\r?\n")).unwrap());
     static IDENTITY: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(&format!(r"^claim `({ULID})` of review `({ULID})`$")).unwrap());
-    if !is_actions(user_id) || path.is_empty() {
+    if !is_actions(user_id) {
         return None;
     }
     let (_, [marker]) = MARKER.captures(body)?.extract();
@@ -45,7 +62,7 @@ pub fn parse_finding(user_id: Option<i64>, path: &str, body: &str) -> Option<Fin
     (marker == claim).then(|| Finding {
         claim_id: claim.into(),
         review_id: review.into(),
-        path: path.into(),
+        inline_path: None,
     })
 }
 

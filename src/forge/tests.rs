@@ -114,11 +114,12 @@ fn complete_passes_cross_empty_review_pages_and_keep_drafts_unactionable() -> Re
     counted(
         &server,
         "issues/7/comments",
-        "3",
+        "4",
         json!([
             {"id":401,"body":"Issue finding"},
             {"id":402,"body":"> Replying to comment #401\n\nWhich case?","user":{"login":"maintainer"}},
-            {"id":403,"body":"> Replying to review comment #301\n\nStill a draft","user":{"login":"maintainer"}}
+            {"id":403,"body":"> Replying to review comment #301\n\nStill a draft","user":{"login":"maintainer"}},
+            {"id":404,"user":{"id":-2,"login":"forgejo-actions"},"body":"<!-- review:claim:01M71ZA6QAKR3HA7G41W0553BP -->\nclaim `01M71ZA6QAKR3HA7G41W0553BP` of review `01M71ZA6QAKR3HA7G41W0553BN`"}
         ]),
     );
     let reactions = server.mock(|when, then| {
@@ -148,6 +149,11 @@ fn complete_passes_cross_empty_review_pages_and_keep_drafts_unactionable() -> Re
         &server,
         "repos/owner/repo/issues/comments/403/reactions",
         json!([]),
+    );
+    get(
+        &server,
+        "repos/owner/repo/issues/comments/404/reactions",
+        json!([{"content":"hooray","user":{"login":"maintainer"}}]),
     );
     let snapshot = snapshot::snapshot(&fixture(&server), None)?;
     let wire: Value = serde_json::from_str(&display::snapshot(&snapshot, false)?)?;
@@ -181,6 +187,7 @@ fn complete_passes_cross_empty_review_pages_and_keep_drafts_unactionable() -> Re
     );
     assert_eq!(wire["issueComments"]["records"][1]["replyTo"], 401);
     assert_eq!(wire["issueComments"]["records"][2]["kind"], "finding");
+    assert_eq!(wire["issueComments"]["records"][3]["status"], "dismissed");
     assert_eq!(wire["conversations"][0]["comments"][2]["replyTo"], 201);
     assert_eq!(
         wire["diagnostics"],

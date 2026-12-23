@@ -9,28 +9,48 @@ const COMMENT: &str = "<!-- review:claim:01M71ZA6QAKR3HA7G41W0553BP -->\r\n**Hig
 #[test]
 fn matches_the_identity_line_to_the_leading_marker() {
     assert_eq!(
-        parse_finding(Some(-2), "src/a.ts", COMMENT),
+        parse_inline_finding(Some(-2), "src/a.ts", COMMENT),
         Some(Finding {
             claim_id: "01M71ZA6QAKR3HA7G41W0553BP".into(),
             review_id: "01M71ZA6QAKR3HA7G41W0553BN".into(),
-            path: "src/a.ts".into(),
+            inline_path: Some("src/a.ts".into()),
+        })
+    );
+}
+
+#[test]
+fn a_standalone_claim_has_no_inline_path() {
+    let issue = Issue {
+        user: User {
+            id: Some(-2),
+            login: Some("forgejo-actions".into()),
+        },
+        body: COMMENT.into(),
+        ..Issue::default()
+    };
+    assert_eq!(
+        issue.service_finding(),
+        Some(Finding {
+            claim_id: "01M71ZA6QAKR3HA7G41W0553BP".into(),
+            review_id: "01M71ZA6QAKR3HA7G41W0553BN".into(),
+            inline_path: None,
         })
     );
 }
 
 #[test]
 fn rejects_impersonated_or_ambiguous_findings() {
-    assert_eq!(parse_finding(Some(5), "src/a.ts", COMMENT), None);
-    assert_eq!(parse_finding(None, "src/a.ts", COMMENT), None);
-    assert_eq!(parse_finding(Some(-2), "", COMMENT), None);
+    assert_eq!(parse_inline_finding(Some(5), "src/a.ts", COMMENT), None);
+    assert_eq!(parse_inline_finding(None, "src/a.ts", COMMENT), None);
+    assert_eq!(parse_inline_finding(Some(-2), "", COMMENT), None);
     let misplaced = format!(" {COMMENT}");
-    assert_eq!(parse_finding(Some(-2), "a", &misplaced), None);
+    assert_eq!(parse_inline_finding(Some(-2), "a", &misplaced), None);
     let mismatch = COMMENT.replace("BP -->", "BQ -->");
-    assert_eq!(parse_finding(Some(-2), "a", &mismatch), None);
+    assert_eq!(parse_inline_finding(Some(-2), "a", &mismatch), None);
     let embedded = COMMENT.replace("claim `", "see claim `");
-    assert_eq!(parse_finding(Some(-2), "a", &embedded), None);
+    assert_eq!(parse_inline_finding(Some(-2), "a", &embedded), None);
     let malformed = COMMENT.replace("BP", "BI");
-    assert_eq!(parse_finding(Some(-2), "a", &malformed), None);
+    assert_eq!(parse_inline_finding(Some(-2), "a", &malformed), None);
 }
 
 #[test]
