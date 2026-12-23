@@ -3,10 +3,11 @@ use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::pty::{Winsize, openpty};
 use rustix::io::{FdFlags, fcntl_setfd};
-use std::fs::{self, File, Permissions};
+use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::symlink;
+use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -22,9 +23,9 @@ impl Cli {
     }
 
     fn stub(&self, name: &str, body: &str) -> Result<()> {
-        let path = self.0.path().join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
-        fs::set_permissions(path, Permissions::from_mode(0o755))?;
+        let runner = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run-stub.sh");
+        fs::write(self.0.path().join(format!("{name}.sh")), body)?;
+        symlink(runner, self.0.path().join(name))?;
         Ok(())
     }
 
