@@ -29,8 +29,6 @@ User-provided free-form instruction (may be empty): `$ARGUMENTS`
 
 ## Review types
 
-Feedback comes from two distinct review workflows with different handling:
-
 ### Code reviews ("_Code review by..._")
 
 Code reviews focus on implementation details: correctness, error handling, performance, and code quality. Process these using your best judgment—fix valid issues, reject incorrect findings with evidence, or acknowledge bot noise.
@@ -61,7 +59,7 @@ Approach reviews are usually high-level reviews questioning whether the PR uses 
 
 ## Disagreement with proactive improvement
 
-When you disagree with a reviewer's assessment, their confusion signals that the code or documentation could be clearer—even if the review is technically incorrect. Before rejecting a finding, consider whether a small improvement would prevent future confusion. If one is warranted, make and push it before rejecting, and cite it with your evidence in the reply.
+Before rejecting a finding, consider whether a small improvement would prevent future confusion. If one is warranted, make and push it before rejecting, and cite it with your evidence in the reply.
 
 ### Improvement options (in order of preference)
 
@@ -81,17 +79,12 @@ When you disagree with a reviewer's assessment, their confusion signals that the
 
 ## Scope decisions
 
-The goal is to produce the best possible version of this PR. If a suggestion would improve the code, implement it now—don't defer.
-
-**Default behavior: implement it.** When you agree a change would make the code better, just do it. This includes:
+When you agree that a suggestion would improve this PR, implement it now—don't defer. This includes:
 
 - Nitpicks and style improvements
 - Better naming, clearer code structure
 - Bug fixes or edge cases the reviewer spotted
 - Documentation improvements
-- Any change that makes the PR objectively better
-
-"I'll do this in the next PR" is almost always wrong. That hypothetical future PR rarely happens, and even when it does, the context is lost. The reviewer took time to point something out—if they're right, act on it now while everything is fresh.
 
 ### Common invalid "out of scope" reasoning
 
@@ -163,40 +156,36 @@ Run `pr-feedback start <id>` to mark the item as `in-progress`.
 
 ### Analyze
 
-1. **Check for truncation:** If the body shows `[TRUNCATED]`, run `pr-feedback detail <id>` to fetch full content.
+Verify claims with extreme skepticism.
 
-2. **Verify claims with extreme skepticism:**
+**For claims about your codebase:**
+- Check if the code still exists or was already fixed
+- Where possible, reproduce the claim with a minimal test script
 
-   **For claims about your codebase:**
-   - Check if the code still exists or was already fixed
-   - Where possible, reproduce the claim with a minimal test script
+**For claims about external projects, libraries, or tools:**
 
-   **For claims about external projects, libraries, or tools:**
+When a reviewer claims something about an external project's behavior, API, or implementation, verify by examining the actual source code—not just documentation or your memory.
 
-   When a reviewer claims something about an external project's behavior, API, or implementation, verify by examining the actual source code—not just documentation or your memory.
+Use subagents, in parallel across projects, to check out and explore each relevant repository:
+1. **Clone to a temporary directory:** Spawn a subagent to clone the project's canonical source repository to a unique temp directory:
 
-   Use subagents, in parallel across projects, to check out and explore each relevant repository:
-   1. **Identify the repository:** Determine the GitHub repository for the external project (e.g., `facebook/react`, `vercel/next.js`)
+   ```
+   TMP_DIR="$(mktemp -d)" && git clone <repository-url> "$TMP_DIR"
+   ```
 
-   2. **Clone to a temporary directory:** Spawn a subagent to clone the repository to a unique temp directory:
+   Use `--depth 1` for faster cloning when you only need the latest default branch state. Omit it when you need to check out specific tags or releases.
 
-      ```
-      TMP_DIR="$(mktemp -d)" && git clone https://github.com/<owner>/<repo>.git "$TMP_DIR"
-      ```
+2. **Explore the codebase:** Have the subagent search for and read the relevant source files to confirm or refute the reviewer's claim. Look for:
+   - The specific function, class, or module the reviewer referenced
+   - The actual implementation behavior, not just type signatures
+   - Version-specific behavior if relevant (check out the relevant tag first)
 
-      Use `--depth 1` for faster cloning when you only need the latest default branch state. Omit it when you need to check out specific tags or releases.
+3. **Document findings:** The subagent should report what it found with specific file paths and line numbers from the source code
 
-   3. **Explore the codebase:** Have the subagent search for and read the relevant source files to confirm or refute the reviewer's claim. Look for:
-      - The specific function, class, or module the reviewer referenced
-      - The actual implementation behavior, not just type signatures
-      - Version-specific behavior if relevant (check out the relevant tag first)
-
-   4. **Document findings:** The subagent should report what it found with specific file paths and line numbers from the source code
-
-   **Evaluation after verification:**
-   - If the source code confirms the reviewer's claim: consider their feedback valid
-   - If the source code contradicts their claim: reject it, citing the actual implementation
-   - If the behavior is ambiguous or version-dependent: note this nuance in your response
+**Evaluation after verification:**
+- If the source code confirms the reviewer's claim: consider their feedback valid
+- If the source code contradicts their claim: reject it, citing the actual implementation
+- If the behavior is ambiguous or version-dependent: note this nuance in your response
 
 ### Resolve
 
