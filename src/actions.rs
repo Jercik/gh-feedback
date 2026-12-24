@@ -11,8 +11,19 @@ use anyhow::{Context, Result, bail, ensure};
 use resolution::{complete, resolver};
 use std::collections::HashMap;
 
+struct Thread {
+    comments: Vec<Inline>,
+    root_position: usize,
+}
+impl Thread {
+    fn root(&self) -> &Inline {
+        self.comments
+            .get(self.root_position)
+            .expect("detect takes the root's position from these comments")
+    }
+}
 enum Source {
-    Thread { comments: Vec<Inline>, index: usize },
+    Thread(Thread),
     Review(User),
     Comment(Box<model::Issue>),
 }
@@ -62,32 +73,35 @@ impl Item {
             let mut ids = HashMap::new();
             model::inline_roots(comments.iter(), &mut ids);
             let root = ids.get(&id).copied().unwrap_or(id);
-            let index = comments
+            let root_position = comments
                 .iter()
                 .position(|c| c.id == root)
                 .with_context(missing)?;
             return Ok(Self {
                 id: root,
-                source: Source::Thread { comments, index },
+                source: Source::Thread(Thread {
+                    comments,
+                    root_position,
+                }),
             });
         };
         Ok(Self { id, source })
     }
     fn inline(&self) -> Option<&Inline> {
         match &self.source {
-            Source::Thread { comments, index } => Some(&comments[*index]),
+            Source::Thread(thread) => Some(thread.root()),
             _ => None,
         }
     }
     fn owner(&self) -> Option<&User> {
         match &self.source {
-            Source::Thread { comments, index } => resolver(comments, &comments[*index]),
+            Source::Thread(thread) => resolver(&thread.comments, thread.root()),
             _ => None,
         }
     }
     fn service_finding(&self) -> Option<service::Finding> {
         match &self.source {
-            Source::Thread { comments, index } => comments[*index].service_finding.clone(),
+            Source::Thread(thread) => thread.root().service_finding.clone(),
             Source::Comment(comment) => comment.service_finding(),
             Source::Review(_) => None,
         }
@@ -108,7 +122,7 @@ impl Item {
     }
     fn found(&self) {
         let (kind, user) = match &self.source {
-            Source::Thread { comments, index } => ("thread", &comments[*index].user),
+            Source::Thread(thread) => ("thread", &thread.root().user),
             Source::Review(u) => ("review", u),
             Source::Comment(comment) => ("comment", &comment.user),
         };
@@ -137,7 +151,7 @@ impl Item {
             (Some(review), c.thread_body(message))
         } else {
             let subject = match self.source {
-                Source::Thread { .. } => markers::Subject::Inline,
+                Source::Thread(_) => markers::Subject::Inline,
                 Source::Review(_) => markers::Subject::Review,
                 Source::Comment(_) => markers::Subject::Comment,
             };
@@ -146,12 +160,13 @@ impl Item {
         forge.post_reply(review, body)
     }
     fn own_replies(&self, forge: &Forge) -> Result<Vec<PriorReply>> {
-        if let Source::Thread { comments, index } = &self.source
-            && comments[*index].thread_review().is_some()
+        if let Source::Thread(thread) = &self.source
+            && thread.root().thread_review().is_some()
         {
             let mut ids = HashMap::new();
-            model::inline_roots(comments.iter(), &mut ids);
-            return Ok(comments
+            model::inline_roots(thread.comments.iter(), &mut ids);
+            return Ok(thread
+                .comments
                 .iter()
                 .filter(|c| c.id != self.id && ids.get(&c.id) == Some(&self.id))
                 .map(|c| PriorReply {

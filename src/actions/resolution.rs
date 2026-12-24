@@ -43,23 +43,19 @@ fn siblings<'a>(all: &'a [Inline], target: &Inline) -> Option<Vec<&'a Inline>> {
 }
 fn unsupported(message: &str) -> Option<String> {
     static OLD: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)^(?:unknown flag:\s*--json|accepts 1 arg\(s\), received 3|(?:unknown command|unrecognized subcommand) "(?:un)?resolve"(?: for "fgj pr review")?)$"#).unwrap()
+        Regex::new(r#"(?i)^(?:unknown flag:\s*--json|accepts 1 arg\(s\), received 3|(?:unknown command|unrecognized subcommand) "(?:un)?resolve"(?: for "fgj pr review")?)$"#).expect("valid old client pattern")
     });
     static MISSING: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)^(?:this forgejo instance has )?no conversation-?resolution api\b")
-            .unwrap()
+            .expect("valid missing API pattern")
     });
     let mut reason = None;
     for (index, line) in message.lines().enumerate() {
         let line = line.trim();
-        let line = if line
-            .get(..6)
-            .is_some_and(|p| p.eq_ignore_ascii_case("error:"))
-        {
-            line[6..].trim_start()
-        } else {
-            line
-        };
+        let line = line
+            .split_at_checked(6)
+            .filter(|(prefix, _)| prefix.eq_ignore_ascii_case("error:"))
+            .map_or(line, |(_, rest)| rest.trim_start());
         if index == 0 && OLD.is_match(line) {
             return Some(format!(
                 "installed fgj does not support conversation resolution; install the j4k build {} or newer",

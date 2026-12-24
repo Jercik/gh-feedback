@@ -21,7 +21,9 @@ fn conversations(comments: Vec<Inline>) -> Vec<Conversation> {
         .into_values()
         .map(|mut comments| {
             comments.sort_by_key(Inline::order);
-            let anchor = &comments[0];
+            let anchor = comments
+                .first()
+                .expect("every conversation group holds a comment");
             Conversation {
                 review_id: anchor.pull_request_review_id,
                 path: anchor.path.clone(),

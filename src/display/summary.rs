@@ -165,15 +165,19 @@ fn items<'a>(comments: &'a Comments, hide_resolved: bool) -> Result<Vec<Item<'a>
 fn preview(body: &str) -> Cow<'_, str> {
     const LIMIT: usize = 500;
     const GAP: &str = " [TRUNCATED] ";
+    const TAIL: usize = (LIMIT - GAP.len()) / 2;
+    const HEAD: usize = LIMIT - GAP.len() - TAIL;
     if body.encode_utf16().take(LIMIT + 1).count() <= LIMIT {
         return Cow::Borrowed(body);
     }
     let units: Vec<_> = body.encode_utf16().collect();
-    let available = LIMIT - GAP.len();
+    let (Some(head), Some(tail)) = (units.first_chunk::<HEAD>(), units.last_chunk::<TAIL>()) else {
+        return Cow::Borrowed(body);
+    };
     Cow::Owned(format!(
         "{}{GAP}{}",
-        String::from_utf16_lossy(&units[..available.div_ceil(2)]),
-        String::from_utf16_lossy(&units[units.len() - available / 2..])
+        String::from_utf16_lossy(head),
+        String::from_utf16_lossy(tail)
     ))
 }
 

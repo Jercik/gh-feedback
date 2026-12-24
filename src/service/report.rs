@@ -30,7 +30,7 @@ fn stamp(body: &str) -> Option<Stamp<'_>> {
         Regex::new(&format!(
             r"^\*\*Review\*\* `({ULID})` — head `([0-9a-f]{{40}})`$"
         ))
-        .unwrap()
+        .expect("valid stamp pattern")
     });
     let (_, [review_id, head]) = STAMP.captures(body.lines().nth(1)?)?.extract();
     Some(Stamp { review_id, head })

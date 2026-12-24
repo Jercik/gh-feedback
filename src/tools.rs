@@ -105,8 +105,8 @@ fn run(name: &str, args: &[&str]) -> Result<(String, String)> {
         other => other.with_context(|| format!("Could not run {label}"))?,
     };
     let deadline = Instant::now() + Duration::from_secs(15);
-    let out = read_pipe(child.stdout.take().unwrap());
-    let err = read_pipe(child.stderr.take().unwrap());
+    let out = read_pipe(child.stdout.take().expect("stdout is piped"));
+    let err = read_pipe(child.stderr.take().expect("stderr is piped"));
     let Some(status) = child.wait_timeout(deadline.saturating_duration_since(Instant::now()))?
     else {
         child.kill()?;
@@ -172,7 +172,10 @@ fn detect(text: &str, stderr: &str) -> Result<String> {
     let data: Value = serde_json::from_str(text)
         .map_err(|_| anyhow::anyhow!("repoq forge --json returned invalid JSON."))?;
     let invalid = "repoq forge --json returned an invalid forge result.";
-    let provider = data["provider"].as_str().context(invalid)?;
+    let provider = data
+        .get("provider")
+        .and_then(Value::as_str)
+        .context(invalid)?;
     let host = data.get("apiHost").context(invalid)?;
     let slug = data.get("slug").context(invalid)?;
     ensure!(

@@ -68,8 +68,10 @@ fn host(raw: &str) -> Result<String> {
     } else {
         Url::parse(&format!("https://{raw}"))?
     };
-    ensure!(url.has_host(), "Invalid Forgejo API host");
-    Ok(url[url::Position::BeforeHost..url::Position::AfterPort].to_owned())
+    let name = url.host_str().context("Invalid Forgejo API host")?;
+    Ok(url
+        .port()
+        .map_or_else(|| name.to_owned(), |port| format!("{name}:{port}")))
 }
 impl Api {
     fn new(host: String) -> Self {
@@ -90,21 +92,22 @@ impl Api {
         }
     }
     fn viewer(&self) -> Result<&str> {
-        if self.viewer.get().is_none() {
-            self.viewer.set(tools::viewer(&self.host)?).unwrap();
+        if let Some(viewer) = self.viewer.get() {
+            return Ok(viewer);
         }
-        Ok(self.viewer.get().unwrap())
+        let viewer = tools::viewer(&self.host)?;
+        Ok(self.viewer.get_or_init(|| viewer))
     }
     fn token(&self) -> Result<&str> {
-        if self.token.get().is_none() {
-            let token = tools::fgj(&["auth", "token", "--hostname", &self.host])?;
-            ensure!(
-                !token.trim().is_empty(),
-                "Error: fgj auth token returned no token."
-            );
-            self.token.set(token.trim().to_owned()).unwrap();
+        if let Some(token) = self.token.get() {
+            return Ok(token);
         }
-        Ok(self.token.get().unwrap())
+        let token = tools::fgj(&["auth", "token", "--hostname", &self.host])?;
+        ensure!(
+            !token.trim().is_empty(),
+            "Error: fgj auth token returned no token."
+        );
+        Ok(self.token.get_or_init(|| token.trim().to_owned()))
     }
     fn transmit(
         &self,
@@ -211,7 +214,10 @@ impl Api {
                 .with_context(|| format!("Forgejo {method} {path}: invalid JSON"))?
         };
         if method == "POST"
-            && let Some(login) = data["user"]["login"].as_str()
+            && let Some(login) = data
+                .get("user")
+                .and_then(|user| user.get("login"))
+                .and_then(Value::as_str)
         {
             let viewer = self.viewer()?;
             ensure!(
@@ -228,8 +234,11 @@ impl Api {
         if let Some(size) = self.page_size.get() {
             return Ok(*size);
         }
-        let size = self.get("settings/api")?.data["max_response_items"]
-            .as_u64()
+        let size = self
+            .get("settings/api")?
+            .data
+            .get("max_response_items")
+            .and_then(Value::as_u64)
             .filter(|n| (1..=MAX_SAFE).contains(n))
             .context("GET settings/api: invalid max_response_items")?;
         Ok(*self.page_size.get_or_init(|| size))
@@ -478,12 +487,15 @@ impl Forge {
             None => self.issues_path(),
         };
         let data = self.api.request(&path, Request::Post(&body))?.data;
-        let Some(id) = data["id"].as_u64() else {
+        let Some(id) = data.get("id").and_then(Value::as_u64) else {
             bail!("Forgejo POST {path}: missing JSON reply response; the reply may already exist")
         };
         Ok(ReplyRef {
             id,
-            url: data["html_url"].as_str().map(str::to_owned),
+            url: data
+                .get("html_url")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
         })
     }
 }

@@ -570,7 +570,9 @@ impl Comments {
             let mut current = start;
             while settled.insert(current) {
                 visiting.insert(current);
-                let comment = &mut comments[current];
+                let comment = comments
+                    .get_mut(current)
+                    .expect("a reply chain stays within the issue comments");
                 let Some(parent) = comment.reply_marker(viewer) else {
                     break;
                 };
@@ -600,7 +602,10 @@ impl Comments {
         for c in &self.issue_comments.records {
             let mut next = c.id;
             let mut path = HashSet::new();
-            while !ids.contains_key(&next) {
+            let root = loop {
+                if let Some(&root) = ids.get(&next) {
+                    break root;
+                }
                 let Some(parent) = parents
                     .get(&next)
                     .copied()
@@ -610,8 +615,7 @@ impl Comments {
                     bail!("Snapshot reply chain through comment {next} reaches no feedback item")
                 };
                 next = parent;
-            }
-            let root = ids[&next];
+            };
             ids.extend(path.into_iter().map(|id| (id, root)));
         }
         Ok(ids)

@@ -1,6 +1,6 @@
 use crate::model::{Inline, ReviewLine};
 use regex::Regex;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 
 #[derive(Clone, Copy)]
@@ -28,25 +28,33 @@ static ISSUE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"^> Replying to (?:{labels}) #([0-9]+)(?:(?:\r?\n)+|$)"
     ))
-    .unwrap()
+    .expect("valid reply header pattern")
 });
-static THREAD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^<!-- gh-feedback:reply-to:([0-9]+) -->").unwrap());
+static THREAD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^<!-- gh-feedback:reply-to:([0-9]+) -->").expect("valid thread marker pattern")
+});
 
+fn marked_id(marker: &Regex, body: &str) -> Option<u64> {
+    let (_, [id]) = marker.captures(body)?.extract();
+    id.parse().ok()
+}
+fn after_marker<'a>(marker: &Regex, body: &'a str) -> Option<&'a str> {
+    body.get(marker.find(body)?.end()..)
+}
 pub fn issue(body: &str) -> Option<u64> {
-    ISSUE.captures(body)?[1].parse().ok()
+    marked_id(&ISSUE, body)
 }
 pub fn thread(body: &str) -> Option<u64> {
-    THREAD.captures(body)?[1].parse().ok()
+    marked_id(&THREAD, body)
 }
 pub fn strip_issue(body: &str) -> &str {
-    ISSUE.find(body).map_or(body, |m| &body[m.end()..])
+    after_marker(&ISSUE, body).unwrap_or(body)
 }
 pub fn strip_thread(body: &str) -> &str {
-    let Some(m) = THREAD.find(body) else {
+    let Some(marked) = after_marker(&THREAD, body) else {
         return body;
     };
-    let text = body[m.end()..].trim_start_matches([' ', '\t']);
+    let text = marked.trim_start_matches([' ', '\t']);
     let Some(rest) = text
         .strip_prefix("\r\n")
         .or_else(|| text.strip_prefix('\n'))
@@ -66,16 +74,22 @@ impl Inline {
             .filter(|_| !self.path.is_empty() && self.review_line().is_some())
     }
     pub fn thread_body(&self, message: &str) -> Value {
-        let mut data = json!({"body":format!("<!-- gh-feedback:reply-to:{} -->\n\n{message}",self.id),"path":self.path});
-        match self.review_line() {
-            Some(ReviewLine::New(line)) => data["new_position"] = line.into(),
-            Some(ReviewLine::Old(line)) => data["old_position"] = line.into(),
-            None => {}
+        let body = format!("<!-- gh-feedback:reply-to:{} -->\n\n{message}", self.id);
+        let mut fields = Map::from_iter([
+            ("body".to_owned(), body.into()),
+            ("path".to_owned(), self.path.clone().into()),
+        ]);
+        if let Some(position) = self.review_line() {
+            let (key, line) = match position {
+                ReviewLine::New(line) => ("new_position", line),
+                ReviewLine::Old(line) => ("old_position", line),
+            };
+            fields.insert(key.into(), line.into());
         }
         if self.extra_lines_count > 0 {
-            data["extra_lines_count"] = self.extra_lines_count.into()
+            fields.insert("extra_lines_count".into(), self.extra_lines_count.into());
         }
-        data
+        Value::Object(fields)
     }
 }
 

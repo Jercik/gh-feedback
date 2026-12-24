@@ -50,10 +50,13 @@ pub fn parse_inline_finding(user_id: Option<i64>, path: &str, body: &str) -> Opt
 }
 
 fn parse_finding(user_id: Option<i64>, body: &str) -> Option<Finding> {
-    static MARKER: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(&format!(r"^<!-- review:claim:({ULID}) -->\r?\n")).unwrap());
-    static IDENTITY: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(&format!(r"^claim `({ULID})` of review `({ULID})`$")).unwrap());
+    static MARKER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(r"^<!-- review:claim:({ULID}) -->\r?\n")).expect("valid marker pattern")
+    });
+    static IDENTITY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(r"^claim `({ULID})` of review `({ULID})`$"))
+            .expect("valid identity pattern")
+    });
     if !is_actions(user_id) {
         return None;
     }
