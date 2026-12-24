@@ -242,7 +242,8 @@ mod tests {
         assert_eq!(ids, [2]);
     }
     #[test]
-    fn resolution_waits_for_an_unsettled_sibling_but_not_an_ignored_author() -> Result<()> {
+    fn resolution_waits_for_unsettled_siblings_but_not_ignored_ones_and_skips_unknown_grouping()
+    -> Result<()> {
         use httpmock::prelude::*;
         let server = MockServer::start();
         server.mock(|when, then| {
@@ -260,7 +261,8 @@ mod tests {
             then.json_body(json!([
                 {"id":1,"path":"a","position":20,"pull_request_review_id":7},
                 {"id":2,"path":"a","position":20,"pull_request_review_id":7},
-                {"id":3,"path":"a","position":20,"pull_request_review_id":7,"user":{"login":"vercel"}}
+                {"id":3,"path":"a","position":20,"pull_request_review_id":7,"user":{"login":"vercel"}},
+                {"id":4,"path":"b","pull_request_review_id":7}
             ]));
         });
         server.mock(|when, then| {
@@ -283,11 +285,15 @@ mod tests {
             plan(&forge, 3, Status::Acknowledged)?,
             Plan::Skip(IGNORED)
         ));
+        assert!(matches!(
+            plan(&forge, 4, Status::Agreed)?,
+            Plan::Skip(UNKNOWN)
+        ));
         Ok(())
     }
 
     #[test]
-    fn ambiguous_grouping_skips_instead_of_resolving() {
+    fn siblings_are_unknown_when_grouping_is_ambiguous() {
         let all = [
             comment(json!({"id":1,"path":"a","position":20,"pull_request_review_id":7})),
             comment(json!({"id":2,"path":"a","position":20})),
