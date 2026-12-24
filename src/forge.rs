@@ -214,10 +214,7 @@ impl Api {
                 .with_context(|| format!("Forgejo {method} {path}: invalid JSON"))?
         };
         if method == "POST"
-            && let Some(login) = data
-                .get("user")
-                .and_then(|user| user.get("login"))
-                .and_then(Value::as_str)
+            && let Some(login) = data.pointer("/user/login").and_then(Value::as_str)
         {
             let viewer = self.viewer()?;
             ensure!(

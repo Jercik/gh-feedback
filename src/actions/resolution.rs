@@ -42,6 +42,7 @@ fn siblings<'a>(all: &'a [Inline], target: &Inline) -> Option<Vec<&'a Inline>> {
     Some(found)
 }
 fn unsupported(message: &str) -> Option<String> {
+    const ERROR_PREFIX: &str = "error:";
     static OLD: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?i)^(?:unknown flag:\s*--json|accepts 1 arg\(s\), received 3|(?:unknown command|unrecognized subcommand) "(?:un)?resolve"(?: for "fgj pr review")?)$"#).expect("valid old client pattern")
     });
@@ -53,8 +54,8 @@ fn unsupported(message: &str) -> Option<String> {
     for (index, line) in message.lines().enumerate() {
         let line = line.trim();
         let line = line
-            .split_at_checked(6)
-            .filter(|(prefix, _)| prefix.eq_ignore_ascii_case("error:"))
+            .split_at_checked(ERROR_PREFIX.len())
+            .filter(|(prefix, _)| prefix.eq_ignore_ascii_case(ERROR_PREFIX))
             .map_or(line, |(_, rest)| rest.trim_start());
         if index == 0 && OLD.is_match(line) {
             return Some(format!(
@@ -310,7 +311,11 @@ mod tests {
         );
         assert_eq!(unsupported("not allowed to mark this conversation"), None);
         assert_eq!(
-            unsupported("request failed after remote said unknown command"),
+            unsupported("request failed after remote said unknown command \"resolve\""),
+            None
+        );
+        assert_eq!(
+            unsupported("request failed after remote said no conversation-resolution API"),
             None
         );
         assert_eq!(
