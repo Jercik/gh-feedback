@@ -1,21 +1,34 @@
-use anyhow::{Result, bail};
-use nix::errno::Errno;
-use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-use nix::pty::{Winsize, openpty};
-use rustix::io::{FdFlags, fcntl_setfd};
+#[path = "fixtures/terminal.rs"]
+mod terminal;
+use anyhow::Result;
 use std::fs::{self, File};
-use std::io::{Read, Write};
-use std::os::fd::AsFd;
+use std::io::Write;
 use std::os::unix::fs::symlink;
-use std::path::Path;
-use std::process::{Child, Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 use tempfile::TempDir;
-use wait_timeout::ChildExt;
+use terminal::finish;
 
 const TARGET: [&str; 4] = ["--repo", "owner/repo", "--pr", "7"];
 
 struct Cli(TempDir);
+
+struct Calls(PathBuf);
+
+impl Calls {
+    fn read(&self) -> Result<Vec<String>> {
+        Ok(fs::read_to_string(&self.0)?
+            .lines()
+            .map(str::to_owned)
+            .collect())
+    }
+
+    fn assert_unused(&self) -> Result<()> {
+        assert_eq!(self.read()?, Vec::<String>::new());
+        Ok(())
+    }
+}
 
 impl Cli {
     fn new() -> Result<Self> {
@@ -29,24 +42,22 @@ impl Cli {
         Ok(())
     }
 
-    const FGJ_LOG: &str = "fgj-calls";
-
-    fn record_fgj(&self, response: &str) -> Result<()> {
-        fs::write(self.0.path().join(Self::FGJ_LOG), "")?;
-        self.stub(
-            "fgj",
-            &format!(
-                "printf '%s\\n' \"$1 $2\" >> {} || exit 1\n{response}",
-                Self::FGJ_LOG
-            ),
-        )
+    fn local_branch(&self) -> Result<Calls> {
+        self.record("git", r"printf '%s\n' 'refs/heads/example'")
     }
 
-    fn fgj_calls(&self) -> Result<Vec<String>> {
-        Ok(fs::read_to_string(self.0.path().join(Self::FGJ_LOG))?
-            .lines()
-            .map(str::to_owned)
-            .collect())
+    fn record(&self, tool: &str, response: &str) -> Result<Calls> {
+        let log = format!("{tool}.calls");
+        let path = self.0.path().join(&log);
+        fs::write(&path, "")?;
+        self.stub(
+            tool,
+            &format!(
+                r#"printf '%s\n' "$1 $2" >> {log} || exit 1
+{response}"#
+            ),
+        )?;
+        Ok(Calls(path))
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -61,15 +72,6 @@ impl Cli {
             .stderr(Stdio::piped());
         cmd
     }
-}
-
-fn finish(mut child: Child) -> Result<Output> {
-    if child.wait_timeout(Duration::from_secs(10))?.is_none() {
-        child.kill()?;
-        child.wait()?;
-        bail!("pr-feedback did not exit");
-    }
-    Ok(child.wait_with_output()?)
 }
 
 fn failure(output: Output) -> Result<String> {
@@ -179,6 +181,7 @@ fn unreadable_git_identity_preserves_the_configuration_error() -> Result<()> {
 #[test]
 fn missing_message_does_not_read_an_open_pipe_or_inspect_checkout() -> Result<()> {
     let cli = Cli::new()?;
+    let git = cli.local_branch()?;
     let mut child = cli
         .command(&["agree", "401"])
         .stdin(Stdio::piped())
@@ -189,14 +192,18 @@ fn missing_message_does_not_read_an_open_pipe_or_inspect_checkout() -> Result<()
         &error,
         "Missing reply message. Provide -m/--message or -f/--body-file",
     );
-    Ok(())
+    git.assert_unused()
 }
 
 #[test]
 fn empty_message_does_not_fall_back_to_interactive_input() -> Result<()> {
+    let cli = Cli::new()?;
+    let mut input = tempfile::tempfile()?;
+    input.write_all(b"Unrelated question")?;
+    std::io::Seek::rewind(&mut input)?;
     let error = failure(
-        Cli::new()?
-            .command(&["ask", "401", "-i", "-m", " "])
+        cli.command(&["ask", "401", "-i", "-m", " "])
+            .stdin(input)
             .output()?,
     )?;
     assert_reports(&error, "Empty question message.");
@@ -241,24 +248,23 @@ fn write_commands_reject_viewer_override() -> Result<()> {
 
 #[test]
 fn invalid_viewer_is_rejected_before_target_discovery() -> Result<()> {
+    let cli = Cli::new()?;
+    let git = cli.local_branch()?;
     let error = failure(
-        Cli::new()?
-            .command(&["summary", "--viewer", "dev/other"])
+        cli.command(&["summary", "--viewer", "dev/other"])
             .output()?,
     )?;
     assert_reports(&error, "Not a valid Forgejo login.");
-    Ok(())
+    git.assert_unused()
 }
 
 #[test]
 fn passing_repo_without_pr_never_uses_a_local_branch() -> Result<()> {
-    let error = failure(
-        Cli::new()?
-            .command(&["summary", "--repo", "owner/repo"])
-            .output()?,
-    )?;
+    let cli = Cli::new()?;
+    let git = cli.local_branch()?;
+    let error = failure(cli.command(&["summary", "--repo", "owner/repo"]).output()?)?;
     assert_reports(&error, "--repo requires --pr");
-    Ok(())
+    git.assert_unused()
 }
 
 #[test]
@@ -323,19 +329,14 @@ printf '%s\n' 'Usage: fgj auth' 'Available commands: token'
 #[test]
 fn explicit_viewer_bypasses_login_but_still_requires_a_token() -> Result<()> {
     let cli = Cli::new()?;
-    cli.record_fgj(
-        r#"
-[ "$1 $2" = "auth token" ] || exit 2
-printf '%s\n' '  '
-"#,
-    )?;
+    let fgj = cli.record("fgj", r"printf '%s\n' '  '")?;
     let error = failure(
         cli.command(&["snapshot", "--viewer", "dev"])
             .args(TARGET)
             .output()?,
     )?;
     assert_reports(&error, "fgj auth token returned no token.");
-    let calls = cli.fgj_calls()?;
+    let calls = fgj.read()?;
     assert!(calls.iter().any(|call| call == "auth token"), "{calls:?}");
     assert!(!calls.iter().any(|call| call == "auth user"), "{calls:?}");
     Ok(())
@@ -481,9 +482,10 @@ fn non_utf8_settings_do_not_select_the_default_host() -> Result<()> {
 #[test]
 fn invalid_git_override_does_not_fall_back_to_path() -> Result<()> {
     use std::os::unix::ffi::OsStrExt;
+    let cli = Cli::new()?;
+    let git = cli.local_branch()?;
     let error = failure(
-        Cli::new()?
-            .command(&["summary"])
+        cli.command(&["summary"])
             .env(
                 "PR_FEEDBACK_GIT_PATH",
                 std::ffi::OsStr::from_bytes(b"bad\xff"),
@@ -491,7 +493,7 @@ fn invalid_git_override_does_not_fall_back_to_path() -> Result<()> {
             .output()?,
     )?;
     assert_reports(&error, "PR_FEEDBACK_GIT_PATH is not valid UTF-8.");
-    Ok(())
+    git.assert_unused()
 }
 
 #[test]
@@ -549,69 +551,32 @@ exit 128
     Ok(())
 }
 
-fn terminal_transcript(mut master: File, keys: &[u8]) -> Result<String> {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut data = Vec::new();
-    let mut sent = false;
-    let mut buf = [0; 1024];
-    // Rustyline enables bracketed paste after entering raw mode.
-    let ready = b"\x1b[?2004h";
-    loop {
-        let mut fds = [PollFd::new(master.as_fd(), PollFlags::POLLIN)];
-        let timeout = PollTimeout::try_from(deadline.saturating_duration_since(Instant::now()))?;
-        match poll(&mut fds, timeout) {
-            Ok(0) => bail!("terminal timed out: {:?}", String::from_utf8_lossy(&data)),
-            Err(Errno::EINTR) => continue,
-            Err(e) => return Err(e.into()),
-            Ok(_) => {}
-        }
-        // On macOS, unread redraws can block terminal restoration in TCSADRAIN.
-        match master.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => data.extend_from_slice(&buf[..n]),
-            Err(e) if e.raw_os_error() == Some(Errno::EIO as i32) => break,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e.into()),
-        }
-        if !sent && data.windows(ready.len()).any(|bytes| bytes == ready) {
-            master.write_all(keys)?;
-            sent = true;
-        }
-    }
-    Ok(String::from_utf8(data)?)
+struct InteractiveResult {
+    output: Output,
+    terminal: String,
+    fgj_calls: Vec<String>,
 }
 
-fn interactive(verb: &str, keys: &[u8]) -> Result<(Output, String, Vec<String>)> {
+fn interactive(verb: &str, keys: &[u8]) -> Result<InteractiveResult> {
     let cli = Cli::new()?;
-    cli.record_fgj("exit 3")?;
-    let size = Winsize {
-        ws_row: 24,
-        ws_col: 80,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    let pty = openpty(&size, None)?;
-    fcntl_setfd(&pty.master, FdFlags::CLOEXEC)?;
-    fcntl_setfd(&pty.slave, FdFlags::CLOEXEC)?;
-    let mut child = cli
-        .command(&[verb, "401", "--interactive"])
-        .args(TARGET)
-        .env("TERM", "xterm-256color")
-        .stdin(pty.slave.try_clone()?)
-        .stderr(pty.slave)
-        .spawn()?;
-    let transcript = terminal_transcript(pty.master.into(), keys);
-    if transcript.is_err() {
-        child.kill()?;
-    }
-    let output = finish(child)?;
-    Ok((output, transcript?, cli.fgj_calls()?))
+    let fgj = cli.record("fgj", "exit 3")?;
+    let mut command = cli.command(&[verb, "401", "--interactive"]);
+    command.args(TARGET);
+    let (output, terminal) = terminal::run(command, keys)?;
+    Ok(InteractiveResult {
+        output,
+        terminal,
+        fgj_calls: fgj.read()?,
+    })
 }
 
 #[test]
 fn terminal_edits_the_reply_and_keeps_redraws_off_stdout() -> Result<()> {
-    let (output, terminal, calls) =
-        interactive("reply", b"noed\x1b[D\x1b[Dt\x1b[H\x1b[3~N\x1b[F!\x0c\r\x04")?;
+    let InteractiveResult {
+        output,
+        terminal,
+        fgj_calls: calls,
+    } = interactive("reply", terminal::EDIT_REPLY)?;
     assert_eq!(output.status.code(), Some(1), "{terminal:?}");
     assert!(calls.iter().any(|call| call == "auth token"), "{calls:?}");
     assert!(output.stdout.is_empty());
@@ -626,7 +591,11 @@ fn terminal_edits_the_reply_and_keeps_redraws_off_stdout() -> Result<()> {
 
 #[test]
 fn terminal_interrupt_discards_the_message_before_authentication() -> Result<()> {
-    let (output, terminal, calls) = interactive("agree", b"Noted\r\x03")?;
+    let InteractiveResult {
+        output,
+        terminal,
+        fgj_calls: calls,
+    } = interactive("agree", b"Noted\r\x03")?;
     assert_eq!(output.status.code(), Some(130), "{terminal:?}");
     assert!(output.stdout.is_empty());
     assert!(terminal.contains("Interrupted"), "{terminal:?}");

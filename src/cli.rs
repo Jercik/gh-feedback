@@ -346,8 +346,31 @@ pub fn run() -> Result<u8> {
 }
 
 #[cfg(test)]
+#[path = "../tests/fixtures/terminal.rs"]
+mod terminal;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn accepts_the_edited_reply() -> Result<()> {
+        const CHILD: &str = "PR_FEEDBACK_TEST_EDITOR";
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(super::stdin("reply")?, "Noted!");
+            return Ok(());
+        }
+        let mut command = std::process::Command::new(std::env::current_exe()?);
+        command.env_clear().env(CHILD, "1").args([
+            "--exact",
+            "cli::tests::accepts_the_edited_reply",
+            "--nocapture",
+        ]);
+        let (output, transcript) = terminal::run(command, terminal::EDIT_REPLY)?;
+        assert!(output.status.success(), "{output:?} {transcript:?}");
+        assert!(transcript.contains("Enter your reply"), "{transcript:?}");
+        Ok(())
+    }
+
     #[test]
     fn start_rejects_message_input() {
         let error = program()

@@ -158,7 +158,7 @@ pr-feedback agree 123456 -m 'Fixed' --dry-run --verbose
 | `summary`                                  | Get PR feedback with semantic status                                                                                                                                                                                                 |
 | [`snapshot`](#complete-feedback-snapshots) | Read a complete, versioned feedback snapshot                                                                                                                                                                                         |
 | [`review`](#review-service-facts)          | Read the review service's facts for the PR's automated review                                                                                                                                                                        |
-| `detail <id>`                              | Fetch an item's full untruncated content and the PR comment replies attached to it                                                                                                                                                   |
+| [`detail <id>`](#detail-output)            | Fetch an item's full untruncated content and the PR comment replies attached to it                                                                                                                                                   |
 
 If a read-only command, `--version` or `--help` cannot
 write its result to stdout, the command exits with status 141 for a broken
@@ -311,6 +311,8 @@ Before upgrading to `pr-feedback` 7, remove severity filters and rating-based de
 
 Exit 0 means a document was printed, including one with `summary: null`. A fetch, credential, or schema failure exits nonzero with no document. Progress and errors go to stderr, and the capability token is never printed.
 
+#### Service credentials
+
 The service address and capability token come from `REVIEW_SERVICE_URL` and `REVIEW_CAPABILITY_TOKEN`, which must be set together. Without them, the command reads `repos/<host>/<owner>/<repo>.json` under the `j4k-review` configuration directory: `~/Library/Preferences/j4k-review/` on macOS. On Linux it is `$XDG_CONFIG_HOME/j4k-review/` when `XDG_CONFIG_HOME` is set and nonempty, otherwise `~/.config/j4k-review/`. The file holds `{ "serviceUrl": "...", "capabilityToken": "..." }` and must be a regular file that only its owner can access (`chmod 600`). The service URL must be a credential-free `https:` origin. Requests have a 20-second timeout.
 
 ### Dismissing and reopening review-service findings
@@ -319,7 +321,7 @@ You can dismiss or reopen a review-service finding whether Actions posted it as 
 
 `dismiss` replies to the finding and records a `dismissed` disposition with the review service. That keeps the finding closed in later reviews until `reopen` reconsiders it. After confirming the disposition, `dismiss` adds the hooray reaction (🎉) and tries to resolve its inline conversation, if any, when [ready](#conversation-resolution). On an item that is not a review-service finding, `dismiss` fails with `Error: #<id> is not a review-service finding; use 'disagree'.`
 
-The command needs the same [service credentials](#review-service-facts) as `review`. `--dry-run` makes no writes and cannot confirm that the conversation will resolve. For an open conversation, the CLI checks whether sibling findings allow resolution only after recording the dismissal and adding the reaction. Once your dismissal completes, only `reopen` changes your status on the finding because it also reverses the service decision. You can still use `reply` to comment.
+The command needs the same [service credentials](#service-credentials) as `review`. `--dry-run` makes no writes and cannot confirm that the conversation will resolve. For an open conversation, the CLI checks whether sibling findings allow resolution only after recording the dismissal and adding the reaction. Once your dismissal completes, only `reopen` changes your status on the finding because it also reverses the service decision. You can still use `reply` to comment.
 
 If Forgejo reports that a POST landed under another account, correct the login stored by `fgj` and check what that account posted before acting again. Repeating the command can duplicate a reply.
 
@@ -354,24 +356,6 @@ Status combines your reactions with resolution state:
 | `acknowledged`   | Noted, no action (🚀; the conversation may stay open)                                                                  |
 | `dismissed`      | Your 🎉 counts as dismissal only on a review-service finding. The [conversation may stay open](#conversation-resolution).  |
 
-When a command cannot thread a reply under its item, it posts a PR comment
-that starts with `> Replying to comment #<id>` (or `review #<id>`,
-`review comment #<id>`). The ID can name another such comment rather than an item.
-When the viewer wrote it, `summary` follows the markers from comment to comment until it
-reaches an item, and lists the comment among that item's responses, like a threaded reply.
-It stays an item of its own when another account wrote it, or when its markers lead to no
-item in the pull request. In a loop of such comments, the comment that closes the loop stays
-an item and the others are listed under it.
-
-`detail <id>` reads as the account `fgj auth user` names and takes no
-`--viewer`. It prints an item together with every such comment that account
-wrote, each in full and under its own ID; they are the ones `summary` without
-`--viewer` lists among the item's responses. `detail --json` carries
-them in `prCommentReplies`, ordered by ID, each with `id`, `author`, `createdAt`
-and the `body` without its marker line. The array is empty for an item with no
-such reply, and for a comment that is itself one: a reply to a reply belongs to
-the item the first reply answers.
-
 `summary` projects the [complete feedback snapshot](#complete-feedback-snapshots), including review
 bodies; a missing-anchor body has `id: null`, `actionable: false`, and `reviewId`
 provenance in JSON. Pretty output labels these bodies as nonactionable reviews;
@@ -381,6 +365,17 @@ be passed to mutation commands; filter it out when extracting actionable IDs.
 An item's location, the `LOCATION` column and `location` in JSON, is `path:line`
 for an inline comment and the path alone for a comment on a whole file, which
 has no line. A review body and a PR comment have no location.
+
+#### Marked PR comments
+
+When a command cannot thread a reply under its item, it posts a PR comment
+that starts with `> Replying to comment #<id>` (or `review #<id>`,
+`review comment #<id>`). The ID can name another such comment rather than an item.
+When the viewer wrote it, `summary` follows the markers from comment to comment until it
+reaches an item, and lists the comment among that item's responses, like a threaded reply.
+It stays an item of its own when another account wrote it, or when its markers lead to no
+item in the pull request. In a loop of such comments, the comment that closes the loop stays
+an item and the others are listed under it.
 
 ### Summary output formats
 
@@ -393,6 +388,26 @@ has no line. A review body and a PR comment have no location.
 ```
 ID  TIMESTAMP  STATUS  AUTHOR  LOCATION  BODY  RESPONSES
 ```
+
+### Detail output
+
+`detail <id>` uses the account named by `fgj auth user` and takes no `--viewer`.
+You can look up published comments even when `summary` omits their author.
+For inline drafts, read `unpublishedInlineComments` in the
+[complete feedback snapshot](#complete-feedback-snapshots) instead.
+
+For a published inline finding, `detail --json` lists the finding in `comments`
+followed by that account’s inline replies. A reply joins the thread only if
+its reply markers lead back to the finding through published inline comments
+with successively lower IDs. Selecting such a reply shows the same thread.
+A marked inline reply by that account without a matching thread appears alone.
+Other accounts’ inline comments count as separate findings.
+
+`prCommentReplies` lists the account’s [marked PR comments](#marked-pr-comments)
+that lead back to the selected item, ordered by ID. Each entry has `id`,
+`author`, `createdAt` and the full `body` without its marker line. The array is
+empty if there are no such comments or if you select a PR comment classified
+as a reply. Replies to that comment belong to the original item.
 
 ## Unix Pipeline Examples
 
