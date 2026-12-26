@@ -173,7 +173,7 @@ fn normalized(text: &str) -> String {
     crate::markers::trim_text(text).replace("\r\n", "\n")
 }
 
-pub(super) fn reusable(
+pub(crate) fn reusable(
     replies: Vec<PriorReply>,
     message: &str,
     cutoff: Option<&str>,

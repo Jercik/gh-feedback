@@ -100,7 +100,7 @@ impl Plan {
         let mut warning = format!("Warning: {landed}, but a later step failed: {error:#}");
         if recovery != Recovery::InspectClaim {
             warning.push_str(&format!(
-                "\nRerun '{} {id}' with the same message to complete the missing steps.",
+                "\nRerun '{} {id}' with the same message and any original --repo and --pr options to complete the missing steps.",
                 self.name
             ));
             if recovery == Recovery::RetryMayPost {
@@ -155,7 +155,7 @@ pub(super) fn dispose(
         }
     }
     if dry_run {
-        eprintln!("Dry run: no changes made.");
+        crate::write_diagnostic(format_args!("Dry run: no changes made."));
         return Ok(());
     }
 
@@ -195,7 +195,7 @@ mod tests {
             plan(Kind::Reopened)
                 .warning(301, Receipt::AlreadyRecorded.failure(anyhow!("timeout")))
                 .to_string(),
-            "Warning: The reopened disposition is already recorded with the review service, but a later step failed: timeout\nRerun 'reopen 301' with the same message to complete the missing steps."
+            "Warning: The reopened disposition is already recorded with the review service, but a later step failed: timeout\nRerun 'reopen 301' with the same message and any original --repo and --pr options to complete the missing steps."
         );
     }
 
@@ -211,18 +211,24 @@ mod tests {
         let warning = plan(Kind::Reopened).warning(301, failure);
         assert_eq!(
             warning.to_string(),
-            "Warning: Reply posted (https://forge.test/#501), but a later step failed: Review service POST /v1/claims/C1/dispositions failed (503)\nRerun 'reopen 301' with the same message to complete the missing steps. A retry may post another reply if it cannot identify the earlier one.\nReply URL: https://forge.test/#501"
+            "Warning: Reply posted (https://forge.test/#501), but a later step failed: Review service POST /v1/claims/C1/dispositions failed (503)\nRerun 'reopen 301' with the same message and any original --repo and --pr options to complete the missing steps. A retry may post another reply if it cannot identify the earlier one.\nReply URL: https://forge.test/#501"
         );
     }
 
     #[test]
     fn a_reused_reply_without_a_url_is_identified_by_comment_id() {
-        let receipt = Receipt::Posted(ReplyRef { id: 501, url: None });
+        let prior = crate::model::PriorReply {
+            reference: ReplyRef { id: 501, url: None },
+            text: "The issue is fixed".into(),
+            created_at: None,
+        };
+        let selected = crate::service::reusable(vec![prior], "The issue is fixed", None).unwrap();
+        let receipt = Receipt::Posted(selected);
         assert_eq!(receipt.reply().unwrap().url(), None);
         let warning = plan(Kind::Dismissed).warning(301, receipt.failure(anyhow!("timeout")));
         assert_eq!(
             warning.to_string(),
-            "Warning: Reply #501 posted, but a later step failed: timeout\nRerun 'dismiss 301' with the same message to complete the missing steps. A retry may post another reply if it cannot identify the earlier one."
+            "Warning: Reply #501 posted, but a later step failed: timeout\nRerun 'dismiss 301' with the same message and any original --repo and --pr options to complete the missing steps. A retry may post another reply if it cannot identify the earlier one."
         );
     }
 }
@@ -256,8 +262,8 @@ mod standalone {
         server.mock(|when, then| {
             when.path("/api/v1/repos/owner/repo/issues/7/comments");
             then.json_body(json!([
-                {"id":402,"user":{"login":"maintainer"},"body":"> Replying to comment #401\n\nNew evidence"},
-                {"id":403,"user":{"login":"other"},"body":"> Replying to comment #401\n\nNew evidence"}
+                {"id":402,"user":{"login":"maintainer"},"created_at":"2026-11-10T11:01:00Z","body":"> Replying to comment #401\n\nNew evidence"},
+                {"id":403,"user":{"login":"other"},"created_at":"2026-11-10T11:02:00Z","body":"> Replying to comment #401\n\nNew evidence"}
             ]));
         });
         let item = comment(-2);
@@ -272,6 +278,10 @@ mod standalone {
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].reference.id, 402);
         assert_eq!(replies[0].text, "New evidence");
+        let selected =
+            crate::service::reusable(replies, "New evidence", Some("2026-11-10T11:00:00Z"))
+                .unwrap();
+        assert_eq!(selected.id, 402);
         Ok(())
     }
 

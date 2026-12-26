@@ -1,7 +1,7 @@
 use crate::{
     forge::Forge,
     model::{Inline, Kind, Status, User, ViewerState},
-    tools,
+    tools, write_diagnostic,
 };
 use anyhow::{Result, bail};
 use regex::Regex;
@@ -136,9 +136,11 @@ pub(super) fn complete(forge: &Forge, id: u64, outcome: Status) -> Result<()> {
         }
     }
     match skipped {
-        Skipped::Policy(reason) => eprintln!("Note: {reason}."),
+        Skipped::Policy(reason) => write_diagnostic(format_args!("Note: {reason}.")),
         Skipped::Unsupported(reason) => {
-            eprintln!("Note: conversation resolution skipped - {reason}")
+            write_diagnostic(format_args!(
+                "Note: conversation resolution skipped - {reason}"
+            ));
         }
     }
     Ok(())
@@ -147,6 +149,12 @@ pub(super) fn complete(forge: &Forge, id: u64, outcome: Status) -> Result<()> {
 enum Skipped {
     Policy(&'static str),
     Unsupported(String),
+}
+
+fn ack_recovery(id: u64, slug: &str, pr: u64) -> String {
+    format!(
+        "Warning: Forgejo may already have resolved the conversation for #{id}. Check the resolver and your reactions in 'pr-feedback snapshot --repo {slug} --pr {pr}' before retrying ack"
+    )
 }
 
 fn apply(forge: &Forge, id: u64, outcome: Status) -> Result<Option<Skipped>> {
@@ -173,9 +181,7 @@ fn apply(forge: &Forge, id: u64, outcome: Status) -> Result<Option<Skipped>> {
             .and_then(|failure| unsupported(&failure.diagnostic))
         else {
             if outcome == Status::Acknowledged {
-                return Err(e.context(format!(
-                    "Warning: Forgejo may already have resolved the conversation for #{id}. Check the resolver and your reactions in 'pr-feedback snapshot' before retrying ack"
-                )));
+                return Err(e.context(ack_recovery(id, &forge.slug, forge.pr)));
             }
             return Err(e);
         };
@@ -189,6 +195,13 @@ mod tests {
     use super::*;
     use crate::model::RawInline;
     use serde_json::{Value, json};
+    #[test]
+    fn ambiguous_ack_points_to_the_affected_pull_request() {
+        let warning = ack_recovery(401, "owner/repo", 7);
+        assert!(warning.contains("#401"));
+        assert!(warning.contains("'pr-feedback snapshot --repo owner/repo --pr 7'"));
+    }
+
     fn comment(raw: Value) -> Inline {
         serde_json::from_value::<RawInline>(raw).unwrap().normalize(
             &crate::model::Review {

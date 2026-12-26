@@ -166,9 +166,16 @@ pr-feedback agree 123456 -m 'Fixed' --dry-run --verbose
 | `ack <id>`                                 | Acknowledge noise (🚀 `rocket`; resolves its inline conversation, if any, when [ready](#conversation-resolution))                                                                                                                         |
 | `reply <id> -m "..."`                      | Reply only (status, reactions and conversation unchanged)                                                                                                                                                                            |
 
-When a command posts or reuses a reply, it prints the reply URL on success.
-If Forgejo provides a comment ID but no URL, the command reports the ID on
-stderr instead. The reply exists. Don't post it again.
+If `summary`, `snapshot`, `detail`, `review`, `--version` or `--help` cannot
+write its result to stdout, the command exits with status 141 for a broken
+pipe or 1 for other output errors.
+
+After all requested changes succeed, a command that posted or reused a reply
+prints the reply URL to stdout.
+If that write fails, the command still succeeds. Check stderr for a warning
+with the URL. If Forgejo provides a comment ID but no URL, the command
+reports the ID on stderr instead. Don't repost a reply just because
+its confirmation is missing after a successful command.
 
 An item is settled once it is agreed, acknowledged or dismissed; a disagreed item leaves its conversation for the reviewer.
 
@@ -186,7 +193,9 @@ to group the findings, the CLI leaves the conversation open.
 The CLI reopens a conversation only if you resolved it. Reopening leaves
 sibling reactions unchanged. Check the conversation’s `resolver` in [`snapshot`](#complete-feedback-snapshots) to see who resolved it.
 
-If `start` cannot reopen a conversation, it stops before changing reactions.
+If someone else resolved the conversation, `start` leaves it resolved and
+updates your reactions. If an attempted reopen fails, `start` stops before
+changing reactions.
 Correct the error and rerun `start`. It checks the current state, so it can
 recover even if the server reopened the conversation before the error surfaced.
 
@@ -353,13 +362,13 @@ An item's location, the `LOCATION` column and `location` in JSON, is `path:line`
 for an inline comment and the path alone for a comment on a whole file, which
 has no line. A review body and a PR comment have no location.
 
-### Output Formats
+### Summary output formats
 
 - **TTY (default)**: Human-readable multi-line format
 - **Non-TTY / `--porcelain`**: Tab-separated values (TSV) for scripting
 - `--json`: Machine-readable JSON output
 
-### TSV Columns
+### Summary TSV columns
 
 ```
 ID  TIMESTAMP  STATUS  AUTHOR  LOCATION  BODY  RESPONSES

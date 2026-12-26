@@ -63,6 +63,82 @@ fn assert_reports(error: &str, expected: &str) {
 }
 
 #[test]
+fn version_reports_read_only_stdout_as_an_error() -> Result<()> {
+    let output = Cli::new()?
+        .command(&["--version"])
+        .stdout(File::open("/dev/null")?)
+        .output()?;
+    assert_reports(&failure(output)?, "Cannot write to stdout");
+    Ok(())
+}
+
+#[test]
+fn a_lost_version_diagnostic_preserves_failure_status() -> Result<()> {
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    let output = Cli::new()?
+        .command(&["--version"])
+        .stdout(File::open("/dev/null")?)
+        .stderr(writer)
+        .output()?;
+    assert_eq!(output.status.code(), Some(1));
+    Ok(())
+}
+
+#[test]
+fn help_keeps_the_broken_pipe_status_even_without_stderr() -> Result<()> {
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    let output = Cli::new()?
+        .command(&["--help"])
+        .stdout(writer.try_clone()?)
+        .stderr(writer)
+        .output()?;
+    assert_eq!(output.status.code(), Some(141));
+    Ok(())
+}
+
+fn git_identity_error(email_command: &str) -> Result<String> {
+    let cli = Cli::new()?;
+    cli.stub(
+        "git",
+        &format!(
+            r#"
+case "$*" in
+  --version) exit 0 ;;
+  rev-parse*) echo true ;;
+  "remote get-url origin") echo https://example.test/owner/repo ;;
+  "config user.name") echo Dev ;;
+  "config user.email") {email_command} ;;
+  *) exit 99 ;;
+esac
+"#
+        ),
+    )?;
+    cli.stub(
+        "repoq",
+        r#"echo '{"provider":"forgejo","apiHost":"code.j4k.dev","slug":"owner/repo"}'"#,
+    )?;
+    failure(cli.command(&["summary"]).output()?)
+}
+
+#[test]
+fn missing_git_identity_explains_which_key_to_set() -> Result<()> {
+    let error = git_identity_error("exit 1")?;
+    assert_reports(&error, "Git user.email must be configured");
+    Ok(())
+}
+
+#[test]
+fn unreadable_git_identity_preserves_the_configuration_error() -> Result<()> {
+    let error = git_identity_error("echo 'fatal: bad config line' >&2; exit 128")?;
+    assert_reports(&error, "Cannot check Git user.email");
+    assert_reports(&error, "fatal: bad config line");
+    assert!(!error.contains("must be configured"));
+    Ok(())
+}
+
+#[test]
 fn missing_message_does_not_read_an_open_pipe_or_inspect_checkout() -> Result<()> {
     let cli = Cli::new()?;
     let mut child = cli
@@ -164,18 +240,18 @@ fn missing_git_override_reports_the_remedy() -> Result<()> {
 #[test]
 fn checkout_uses_tool_overrides_and_reports_unsupported_origin() -> Result<()> {
     let cli = Cli::new()?;
-    cli.stub("git-test", "printf '%s\\n' fixture")?;
+    cli.stub("git-test ", "printf '%s\\n' fixture")?;
     cli.stub(
         "repoq-test",
         r#"
-[ "$REPOQ_GIT_PATH" = "./git-test" ] || exit 2
+[ "$REPOQ_GIT_PATH" = "./git-test " ] || exit 2
 [ "$*" = "forge --json" ] || exit 3
 printf '%s\n' '{"provider":"github","apiHost":"api.github.com","slug":"owner/repo"}'
 "#,
     )?;
     let error = failure(
         cli.command(&["summary"])
-            .env("PR_FEEDBACK_GIT_PATH", "./git-test")
+            .env("PR_FEEDBACK_GIT_PATH", "./git-test ")
             .env("PR_FEEDBACK_REPOQ_PATH", "./repoq-test")
             .output()?,
     )?;
@@ -238,6 +314,201 @@ fn silent_token_failure_names_the_command_and_exit_status() -> Result<()> {
             .output()?,
     )?;
     assert_reports(&error, "fgj auth token --hostname 127.0.0.1:0 exited 3");
+    Ok(())
+}
+
+fn nested_interruption(leader: &str, signal: &str, expected: i32) -> Result<()> {
+    let cli = Cli::new()?;
+    let gate = cli.0.path().join("hold");
+    let running = cli.0.path().join("running");
+    assert!(
+        Command::new("mkfifo")
+            .args([&gate, &running, &cli.0.path().join("leader")])
+            .status()?
+            .success()
+    );
+    let _hold_open = File::options().read(true).write(true).open(gate)?;
+    let (closed, observed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        closed.send(fs::read_to_string(running)).unwrap();
+    });
+    cli.stub("fgj", leader)?;
+    cli.stub(
+        "helper",
+        &format!(
+            r#"read -r line
+exec 3<hold 4>running
+echo ready >&4
+kill -{signal} "$1"
+read -r line <&3"#
+        ),
+    )?;
+    let child = cli
+        .command(&["summary", "--viewer", "dev"])
+        .args(TARGET)
+        .spawn()?;
+    let output = finish(child)?;
+    assert_eq!(output.status.code(), Some(expected));
+    assert_eq!(observed.recv_timeout(Duration::from_secs(2))??, "ready\n");
+    Ok(())
+}
+
+#[test]
+fn termination_stops_nested_helpers_before_exiting() -> Result<()> {
+    nested_interruption(
+        r#"./helper "$PPID" </dev/null &
+wait "$!""#,
+        "TERM",
+        143,
+    )
+}
+
+#[test]
+fn interruption_stops_a_worker_holding_output_after_the_leader_exits() -> Result<()> {
+    nested_interruption(
+        r#"./helper "$PPID" <leader &
+exec 5>leader
+exit 0"#,
+        "INT",
+        130,
+    )
+}
+
+fn interrupting_helper(cli: &Cli) -> Result<File> {
+    let gate = cli.0.path().join("hold");
+    assert!(Command::new("mkfifo").arg(&gate).status()?.success());
+    let release = File::options().read(true).write(true).open(gate)?;
+    cli.stub(
+        "fgj",
+        "exec 3<hold; echo $$ >pid; kill -INT \"$PPID\"; read -r line <&3",
+    )?;
+    Ok(release)
+}
+
+#[test]
+fn interrupt_notices_do_not_write_to_redirected_stderr() -> Result<()> {
+    let cli = Cli::new()?;
+    let _hold_open = interrupting_helper(&cli)?;
+    let child = cli
+        .command(&["summary", "--viewer", "dev"])
+        .args(TARGET)
+        .spawn()?;
+    let output = finish(child)?;
+    assert_eq!(output.status.code(), Some(130));
+    assert!(output.stderr.is_empty());
+    Ok(())
+}
+
+#[test]
+fn an_interrupt_stops_the_program_after_its_stderr_reader_closes() -> Result<()> {
+    let cli = Cli::new()?;
+    let release = interrupting_helper(&cli)?;
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    let child = cli
+        .command(&["summary", "--viewer", "dev", "--verbose"])
+        .args(TARGET)
+        .stderr(writer)
+        .spawn()?;
+    let output = finish(child)?;
+    let pid = fs::read_to_string(cli.0.path().join("pid"))?;
+    let helper = rustix::process::Pid::from_raw(pid.trim().parse()?).unwrap();
+    assert_eq!(
+        rustix::process::test_kill_process(helper),
+        Err(rustix::io::Errno::SRCH)
+    );
+    drop(release);
+    assert_eq!(output.status.code(), Some(130));
+    Ok(())
+}
+
+#[test]
+fn non_utf8_settings_do_not_select_the_default_host() -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let cli = Cli::new()?;
+    let output = cli
+        .command(&["summary"])
+        .args(TARGET)
+        .env(
+            "PR_FEEDBACK_FORGEJO_API_HOST",
+            std::ffi::OsStr::from_bytes(b"bad\xff"),
+        )
+        .output()?;
+    assert_reports(
+        &failure(output)?,
+        "PR_FEEDBACK_FORGEJO_API_HOST is not valid UTF-8.",
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_git_override_does_not_fall_back_to_path() -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let error = failure(
+        Cli::new()?
+            .command(&["summary"])
+            .env(
+                "PR_FEEDBACK_GIT_PATH",
+                std::ffi::OsStr::from_bytes(b"bad\xff"),
+            )
+            .output()?,
+    )?;
+    assert_reports(&error, "PR_FEEDBACK_GIT_PATH is not valid UTF-8.");
+    Ok(())
+}
+
+#[test]
+fn silent_git_failure_preserves_the_failed_check_and_exit_status() -> Result<()> {
+    let cli = Cli::new()?;
+    cli.stub(
+        "git",
+        r#"
+case "$1" in
+  --version) exit 0 ;;
+  rev-parse) echo true ;;
+  remote) exit 2 ;;
+  *) exit 99 ;;
+esac
+"#,
+    )?;
+    let error = failure(cli.command(&["summary"]).output()?)?;
+    assert_reports(&error, "Cannot check the Git remote 'origin'");
+    assert_reports(&error, "git remote get-url origin exited 2");
+    Ok(())
+}
+
+#[test]
+fn unreadable_git_output_identifies_the_check_that_failed() -> Result<()> {
+    let cli = Cli::new()?;
+    cli.stub(
+        "git",
+        r#"
+[ "$1" = "--version" ] && exit 0
+printf '\377'
+"#,
+    )?;
+    let error = failure(cli.command(&["summary"]).output()?)?;
+    assert_reports(&error, "Could not read output from git rev-parse");
+    assert_reports(&error, "UTF-8");
+    assert!(!error.contains("Not a Git repository"));
+    Ok(())
+}
+
+#[test]
+fn ownership_failure_is_not_reported_as_a_missing_repository() -> Result<()> {
+    let cli = Cli::new()?;
+    cli.stub(
+        "git",
+        r#"
+[ "$1" = "--version" ] && exit 0
+printf '%s\n' 'fatal: detected dubious ownership' >&2
+exit 128
+"#,
+    )?;
+    let error = failure(cli.command(&["summary"]).output()?)?;
+    assert_reports(&error, "Cannot check the Git working tree");
+    assert!(!error.contains("Not a Git repository"));
+    assert_reports(&error, "fatal: detected dubious ownership");
     Ok(())
 }
 

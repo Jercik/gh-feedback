@@ -1,6 +1,6 @@
 [package]
 name = "pr-feedback"
-version = "7.2.0"
+version = "7.2.1"
 edition = "2024"
 rust-version = "1.90.0"
 description = "Read and answer feedback on a Forgejo pull request"
@@ -13,11 +13,12 @@ publish = false
 release-platform = ["darwin", "linux-gnu"]
 
 [dependencies]
+anstream = "1"
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 clap = "4"
 signal-hook = "0.4"
-rustix = { version = "1", features = ["stdio"] }
+rustix = { version = "1", features = ["stdio", "process"] }
 regex = "1"
 rustyline = { version = "17", default-features = false, features = ["buffer-redux"] }
 serde = { version = "1", features = ["derive"] }

@@ -5,7 +5,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::{cell::OnceCell, env, time::Duration};
+use std::{cell::OnceCell, time::Duration};
 use url::Url;
 
 const MAX_SAFE: u64 = 9_007_199_254_740_991;
@@ -323,7 +323,7 @@ impl Forge {
             Some(s) => s.to_owned(),
             None => tools::checkout()?,
         };
-        let host = host(&env::var("PR_FEEDBACK_FORGEJO_API_HOST").unwrap_or_default())?;
+        let host = host(&tools::setting("PR_FEEDBACK_FORGEJO_API_HOST")?.unwrap_or_default())?;
         let api = Api::new(host.clone());
         let pr = match pr {
             Some(n) => n,

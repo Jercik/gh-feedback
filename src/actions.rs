@@ -5,11 +5,11 @@ use crate::{
     markers,
     model::{self, Inline, PriorReply, ReplyRef, Status, User, ViewerState},
     service::{self, Kind},
-    success,
+    success, write_diagnostic,
 };
 use anyhow::{Context, Result, bail, ensure};
 use resolution::{complete, resolver};
-use std::collections::HashMap;
+use std::{collections::HashMap, io, os::fd::AsFd};
 
 struct Thread {
     comments: Vec<Inline>,
@@ -37,13 +37,43 @@ struct StatusTransition<'a> {
     prior: ViewerState,
 }
 fn report_reply(reply: &ReplyRef) {
-    match reply.url() {
-        Some(url) => println!("{url}"),
-        None => eprintln!(
+    confirm_reply(reply, io::stdout().lock(), write_diagnostic);
+}
+
+fn confirm_reply(reply: &ReplyRef, stdout: impl AsFd, warn: impl FnOnce(std::fmt::Arguments<'_>)) {
+    if let Err(message) = write_reply_url(reply, stdout) {
+        warn(format_args!("{message}"));
+    }
+}
+
+fn write_reply_url(reply: &ReplyRef, stdout: impl AsFd) -> Result<(), String> {
+    let url = reply.url().ok_or_else(|| {
+        format!(
             "Reply #{} exists, but Forgejo returned no URL. Do not post it again.",
             reply.id
-        ),
-    }
+        )
+    })?;
+    crate::write_line(stdout, url).map_err(|error| {
+        format!("Reply {url} exists, but printing its URL to stdout failed: {error}. Do not post it again.")
+    })
+}
+
+#[test]
+fn a_failed_confirmation_identifies_the_posted_reply_and_warns_against_repeating_it() {
+    let reply = ReplyRef {
+        id: 501,
+        url: Some("https://example.test/widgets/pulls/12#issuecomment-501".into()),
+    };
+    let mut message = String::new();
+    confirm_reply(
+        &reply,
+        std::fs::File::open("/dev/null").unwrap(),
+        |warning| {
+            message = warning.to_string();
+        },
+    );
+    assert!(message.starts_with("Reply https://example.test/widgets/pulls/12#issuecomment-501 exists, but printing its URL to stdout failed: "));
+    assert!(message.ends_with("Do not post it again."));
 }
 
 fn reply_reference(reply: &ReplyRef) -> String {
@@ -281,9 +311,9 @@ impl StatusTransition<'_> {
     fn acknowledge(&self) -> Result<()> {
         if let Err(error) = ACK.apply(self) {
             if let Err(rollback) = self.restore() {
-                eprintln!(
+                write_diagnostic(format_args!(
                     "Warning: Could not restore prior reactions after acknowledgement failed: {rollback:#}"
-                );
+                ));
             }
             return Err(error);
         }
@@ -419,7 +449,11 @@ pub fn run(forge: &Forge, verb: Verb, id: u64, message: &str, dry_run: bool) -> 
     if let Verb::Disposition(_) = verb {
         service::rationale(message)?;
     }
-    let item = Item::detect(forge, id)?;
+    apply(forge, verb, Item::detect(forge, id)?, message, dry_run)
+}
+
+fn apply(forge: &Forge, verb: Verb, item: Item, message: &str, dry_run: bool) -> Result<()> {
+    let id = item.id;
     if verb != Verb::Reply {
         item.require_tracked(forge)?;
     }
@@ -448,7 +482,10 @@ pub fn run(forge: &Forge, verb: Verb, id: u64, message: &str, dry_run: bool) -> 
             } else {
                 verbose!("Action: add eyes reaction (in-progress)");
                 if item.owner().is_some() {
-                    eprintln!("Note: reopen skipped - {}.", resolution::PRESERVED);
+                    write_diagnostic(format_args!(
+                        "Note: reopen skipped - {}.",
+                        resolution::PRESERVED
+                    ));
                 }
             }
             if !dry_run {
@@ -509,7 +546,7 @@ pub fn run(forge: &Forge, verb: Verb, id: u64, message: &str, dry_run: bool) -> 
         }
     }
     if dry_run {
-        eprintln!("Dry run: no changes made.");
+        write_diagnostic(format_args!("Dry run: no changes made."));
     }
     Ok(())
 }

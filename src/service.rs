@@ -1,6 +1,8 @@
 mod client;
 mod credentials;
 mod disposition;
+#[cfg(test)]
+pub(crate) use disposition::reusable;
 mod report;
 #[cfg(test)]
 mod tests;

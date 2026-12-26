@@ -10,10 +10,13 @@ use clap::{
     error::{ContextKind, ErrorKind},
 };
 use rustyline::{DefaultEditor, error::ReadlineError};
-use signal_hook::{consts::SIGINT, iterator::Signals};
+use signal_hook::{
+    consts::{SIGINT, SIGTERM},
+    iterator::Signals,
+};
 use std::{
     env, fs,
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     sync::atomic::Ordering,
 };
 
@@ -142,7 +145,7 @@ Unix pipeline examples:
         .disable_help_subcommand(true).arg_required_else_help(true).subcommand_required(true).args_override_self(true)
         .arg(flag("verbose",'v',"Show progress messages (quiet by default)").global(true))
         .subcommand(read("summary").about("Get PR feedback with semantic status")
-            .arg(Arg::new("hide-resolved").long("hide-resolved").action(ArgAction::SetTrue).help("Exclude resolved items"))
+            .arg(Arg::new("hide-resolved").long("hide-resolved").action(ArgAction::SetTrue).help("Hide resolved conversations, settled inline findings and standalone items with a final status"))
             .arg(flag("porcelain",'p',"Output as TSV (auto-detected when stdout is not a TTY)")).arg(json.clone()))
         .subcommand(read("snapshot").about("Read complete PR feedback twice; JSON, exit 0 stable or 3 unstable")
             .arg(Arg::new("with-summary").long("with-summary").action(ArgAction::SetTrue).help("Include the summary --json result in stable snapshots")))
@@ -151,17 +154,13 @@ Unix pipeline examples:
         .subcommands(Verb::ALL.map(action))
 }
 
-fn interrupted() -> ! {
-    eprintln!("\nInterrupted");
-    std::process::exit(130)
-}
 fn edit() -> Result<String> {
     let mut editor = DefaultEditor::new()?;
     let mut lines = Vec::new();
     loop {
         match editor.readline("") {
             Ok(line) => lines.push(line),
-            Err(ReadlineError::Interrupted) => interrupted(),
+            Err(ReadlineError::Interrupted) => tools::interrupt(SIGINT),
             Err(ReadlineError::Eof) => return Ok(lines.join("\n")),
             Err(e) => return Err(e.into()),
         }
@@ -170,7 +169,9 @@ fn edit() -> Result<String> {
 fn stdin(noun: &str) -> Result<String> {
     let terminal = io::stdin().is_terminal();
     if terminal && env::var_os("CI").is_none_or(|v| v.is_empty()) {
-        eprintln!("Enter your {noun} (press Enter, then Ctrl+D when done):\n---");
+        crate::write_diagnostic(format_args!(
+            "Enter your {noun} (press Enter, then Ctrl+D when done):\n---"
+        ));
     }
     let text = if terminal && io::stderr().is_terminal() {
         // Rustyline redraws on stdout; keep it off the reply URL stream.
@@ -230,22 +231,37 @@ impl<'a> Input<'a> {
         }
     }
 }
+fn output_status(result: io::Result<()>, success: u8) -> Result<u8> {
+    match result {
+        Ok(()) => Ok(success),
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(141),
+        Err(error) => Err(error).context("Cannot write to stdout"),
+    }
+}
+
+fn print_result(text: &str, success: u8) -> Result<u8> {
+    output_status(crate::write_line(io::stdout().lock(), text), success)
+}
+
 pub fn run() -> Result<u8> {
-    let mut signals = Signals::new([SIGINT])?;
+    let mut signals = Signals::new([SIGINT, SIGTERM])?;
     std::thread::spawn(move || {
-        if signals.forever().next().is_some() {
-            interrupted();
+        if let Some(signal) = signals.forever().next() {
+            tools::interrupt(signal);
         }
     });
     let parsed = match program().try_get_matches() {
         Ok(args) => args,
         Err(e) if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) => {
             if e.kind() == ErrorKind::DisplayVersion {
-                println!("{}", env!("CARGO_PKG_VERSION"));
-            } else {
-                e.print()?;
+                return print_result(env!("CARGO_PKG_VERSION"), 0);
             }
-            return Ok(0);
+            let result = crate::output_file(io::stdout().lock()).and_then(|file| {
+                let mut out = anstream::AutoStream::auto(file);
+                write!(out, "{}", e.render().ansi())?;
+                out.flush()
+            });
+            return output_status(result, 0);
         }
         Err(e) => {
             if e.kind() == ErrorKind::UnknownArgument
@@ -278,29 +294,23 @@ pub fn run() -> Result<u8> {
             }
             let data = snapshot::snapshot(&forge, viewer)?;
             if verb == "snapshot" {
-                println!(
-                    "{}",
-                    display::snapshot(&data, args.get_flag("with-summary"))?
-                );
-                if !data.stable {
-                    return Ok(3);
-                }
-            } else {
-                println!(
-                    "{}",
-                    display::summary(
-                        &data,
-                        args.get_flag("hide-resolved"),
-                        args.get_flag("json"),
-                        args.get_flag("porcelain") || !io::stdout().is_terminal()
-                    )?
-                );
+                let text = display::snapshot(&data, args.get_flag("with-summary"))?;
+                return print_result(&text, if data.stable { 0 } else { 3 });
             }
+            let text = display::summary(
+                &data,
+                args.get_flag("hide-resolved"),
+                args.get_flag("json"),
+                args.get_flag("porcelain") || !io::stdout().is_terminal(),
+            )?;
+            return print_result(&text, 0);
         }
-        "review" => println!(
-            "{}",
-            serde_json::to_string_pretty(&service::review(&target()?)?)?
-        ),
+        "review" => {
+            return print_result(
+                &serde_json::to_string_pretty(&service::review(&target()?)?)?,
+                0,
+            );
+        }
         _ => {
             let raw = get("id").context("Missing item ID")?;
             let id =
@@ -308,9 +318,9 @@ pub fn run() -> Result<u8> {
             if verb == "detail" {
                 let forge = target()?;
                 let (comments, _) = snapshot::sweep(&forge, forge.viewer()?)?;
-                println!(
-                    "{}",
-                    display::detail(&forge, &comments, id, args.get_flag("json"))?
+                return print_result(
+                    &display::detail(&forge, &comments, id, args.get_flag("json"))?,
+                    0,
                 );
             } else {
                 let verb = Verb::ALL
