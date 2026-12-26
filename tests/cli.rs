@@ -1,6 +1,6 @@
-#[path = "fixtures/terminal.rs"]
-mod terminal;
+mod fixtures;
 use anyhow::Result;
+use fixtures::{finish, terminal};
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::fs::symlink;
@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 use tempfile::TempDir;
-use terminal::finish;
 
 const TARGET: [&str; 4] = ["--repo", "owner/repo", "--pr", "7"];
 
@@ -576,12 +575,12 @@ fn terminal_edits_the_reply_and_keeps_redraws_off_stdout() -> Result<()> {
         output,
         terminal,
         fgj_calls: calls,
-    } = interactive("reply", terminal::EDIT_REPLY)?;
+    } = interactive("reply", terminal::EDIT_REPLY.keys)?;
     assert_eq!(output.status.code(), Some(1), "{terminal:?}");
     assert!(calls.iter().any(|call| call == "auth token"), "{calls:?}");
     assert!(output.stdout.is_empty());
     assert!(terminal.contains("Enter your reply"), "{terminal:?}");
-    assert!(terminal.contains("Noted!"), "{terminal:?}");
+    assert!(terminal.contains(terminal::EDIT_REPLY.text), "{terminal:?}");
     assert!(
         terminal.contains("fgj auth token --hostname 127.0.0.1:0 exited 3"),
         "{terminal:?}"

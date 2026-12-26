@@ -6,19 +6,18 @@ use rustix::io::{FdFlags, fcntl_setfd};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
-use wait_timeout::ChildExt;
 
-pub const EDIT_REPLY: &[u8] = b"noed\x1b[D\x1b[Dt\x1b[H\x1b[3~N\x1b[F!\x0c\r\x04";
-pub fn finish(mut child: Child) -> Result<Output> {
-    if child.wait_timeout(Duration::from_secs(10))?.is_none() {
-        child.kill()?;
-        child.wait()?;
-        bail!("pr-feedback did not exit");
-    }
-    Ok(child.wait_with_output()?)
+pub struct Edit {
+    pub keys: &'static [u8],
+    pub text: &'static str,
 }
+
+pub const EDIT_REPLY: Edit = Edit {
+    keys: b"noed\x1b[D\x1b[Dt\x1b[H\x1b[3~N\x1b[F!\x0c\r\x04",
+    text: "Noted!",
+};
 
 fn terminal_transcript(mut master: File, keys: &[u8]) -> Result<String> {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -73,6 +72,6 @@ pub fn run(mut command: Command, keys: &[u8]) -> Result<(Output, String)> {
     if transcript.is_err() {
         child.kill()?;
     }
-    let output = finish(child)?;
+    let output = super::finish(child)?;
     Ok((output, transcript?))
 }

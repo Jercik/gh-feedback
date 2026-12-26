@@ -346,28 +346,46 @@ pub fn run() -> Result<u8> {
 }
 
 #[cfg(test)]
-#[path = "../tests/fixtures/terminal.rs"]
-mod terminal;
+#[path = "../tests/fixtures/mod.rs"]
+mod fixtures;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fixtures::terminal::{self, EDIT_REPLY};
+
+    const EDITOR_CHILD: &str = "PR_FEEDBACK_EDITOR_CHILD";
+
+    #[test]
+    #[ignore = "subprocess of the terminal editing test"]
+    fn read_edited_reply() -> Result<()> {
+        if env::var_os(EDITOR_CHILD).is_some() {
+            let reply = super::stdin("reply")?;
+            println!("\nreply={}", serde_json::to_string(&reply)?);
+        }
+        Ok(())
+    }
+
     #[test]
     fn accepts_the_edited_reply() -> Result<()> {
-        const CHILD: &str = "PR_FEEDBACK_TEST_EDITOR";
-        if std::env::var_os(CHILD).is_some() {
-            assert_eq!(super::stdin("reply")?, "Noted!");
-            return Ok(());
-        }
+        let (_, child) = std::any::type_name_of_val(&read_edited_reply)
+            .split_once("::")
+            .context("missing libtest path for the editor helper")?;
         let mut command = std::process::Command::new(std::env::current_exe()?);
-        command.env_clear().env(CHILD, "1").args([
+        command.env_clear().env(EDITOR_CHILD, "1").args([
+            "--ignored",
             "--exact",
-            "cli::tests::accepts_the_edited_reply",
+            child,
             "--nocapture",
         ]);
-        let (output, transcript) = terminal::run(command, terminal::EDIT_REPLY)?;
+        let (output, transcript) = terminal::run(command, EDIT_REPLY.keys)?;
         assert!(output.status.success(), "{output:?} {transcript:?}");
-        assert!(transcript.contains("Enter your reply"), "{transcript:?}");
+        let stdout = String::from_utf8(output.stdout)?;
+        let reply = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("reply="))
+            .context("missing editor reply")?;
+        assert_eq!(serde_json::from_str::<String>(reply)?, EDIT_REPLY.text);
         Ok(())
     }
 
