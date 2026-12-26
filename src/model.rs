@@ -29,8 +29,9 @@ impl Status {
     pub fn done(self) -> bool {
         self.settled() || self == Self::Disagreed
     }
+    pub const SETTLED: [Self; 3] = [Self::Agreed, Self::Acknowledged, Self::Dismissed];
     pub fn settled(self) -> bool {
-        matches!(self, Self::Agreed | Self::Acknowledged | Self::Dismissed)
+        Self::SETTLED.contains(&self)
     }
     pub const ACK_REACTION: &str = "rocket";
     const REACTIONS: [(Self, &'static str); 6] = [
@@ -67,8 +68,9 @@ impl User {
     pub fn author(&self) -> &str {
         self.login.as_deref().unwrap_or("ghost")
     }
+    pub const IGNORED_LOGIN: &str = "vercel";
     pub fn ignored(&self) -> bool {
-        self.login.as_deref() == Some("vercel")
+        self.login.as_deref() == Some(Self::IGNORED_LOGIN)
     }
 }
 pub fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(

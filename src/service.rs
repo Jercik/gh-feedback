@@ -1,8 +1,6 @@
 mod client;
 mod credentials;
 mod disposition;
-#[cfg(test)]
-pub(crate) use disposition::reusable;
 mod report;
 #[cfg(test)]
 mod tests;
@@ -32,6 +30,12 @@ pub struct Finding {
     claim_id: String,
     review_id: String,
     inline_path: Option<String>,
+}
+
+impl std::fmt::Display for Finding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "claim {} in review {}", self.claim_id, self.review_id)
+    }
 }
 
 impl Issue {
@@ -120,49 +124,27 @@ pub enum Kind {
 }
 
 pub enum Receipt {
-    Posted(ReplyRef),
-    Recorded(ReplyRef),
-    AlreadyRecorded,
+    Existing { id: String },
+    Written { id: String, reply: ReplyRef },
 }
 
 impl Receipt {
-    pub fn reply(&self) -> Option<&ReplyRef> {
+    pub fn id(&self) -> &str {
         match self {
-            Self::Posted(reply) | Self::Recorded(reply) => Some(reply),
-            Self::AlreadyRecorded => None,
-        }
-    }
-
-    pub fn failure(self, error: anyhow::Error) -> Failure {
-        Failure {
-            receipt: self,
-            error,
+            Self::Existing { id } | Self::Written { id, .. } => id,
         }
     }
 }
 
-pub struct Failure {
-    pub receipt: Receipt,
-    pub error: anyhow::Error,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Recovery {
-    InspectClaim,
-    RetryMayPost,
-    ResumeRecorded,
-}
-
-impl Failure {
-    pub fn recovery(&self) -> Recovery {
-        if self.error.is::<disposition::Conflict>() {
-            return Recovery::InspectClaim;
-        }
-        match self.receipt {
-            Receipt::Posted(_) => Recovery::RetryMayPost,
-            Receipt::Recorded(_) | Receipt::AlreadyRecorded => Recovery::ResumeRecorded,
-        }
-    }
+pub enum Failure {
+    UnverifiedWrite {
+        reply: ReplyRef,
+        error: anyhow::Error,
+    },
+    Recorded {
+        receipt: Receipt,
+        error: anyhow::Error,
+    },
 }
 
 pub enum Decision<'a> {
@@ -172,15 +154,31 @@ pub enum Decision<'a> {
 
 pub struct Pending<'a> {
     service: Service,
-    finding: Finding,
-    cutoff: Option<String>,
+    finding: &'a Finding,
+    current: Option<disposition::Current>,
     kind: Kind,
     message: &'a str,
     pr: u64,
 }
 
 impl<'a> Decision<'a> {
-    pub fn read(forge: &Forge, finding: Finding, kind: Kind, message: &'a str) -> Result<Self> {
+    pub fn current_decision(&self) -> String {
+        match self {
+            Self::Recorded(receipt) => format!(
+                "Current disposition {:?} matches the requested action and message.",
+                receipt.id()
+            ),
+            Self::Pending(pending) => match &pending.current {
+                Some(other) => format!(
+                    "Current disposition {:?} differs in action or message.",
+                    other.id
+                ),
+                None => "No current disposition.".into(),
+            },
+        }
+    }
+
+    pub fn read(forge: &Forge, finding: &'a Finding, kind: Kind, message: &'a str) -> Result<Self> {
         let service = Service::connect(&forge.host, &forge.slug)?;
         Self::check(service, forge.pr, finding, kind, message)
     }
@@ -188,22 +186,23 @@ impl<'a> Decision<'a> {
     fn check(
         service: Service,
         pr: u64,
-        finding: Finding,
+        finding: &'a Finding,
         kind: Kind,
         message: &'a str,
     ) -> Result<Self> {
-        let current = service.current(&finding)?;
+        let current = service.current(finding)?;
 
-        if current
-            .as_ref()
-            .is_some_and(|decision| decision.matches(kind, message))
+        if let Some(decision) = &current
+            && decision.matches(kind, message)
         {
-            return Ok(Self::Recorded(Receipt::AlreadyRecorded));
+            return Ok(Self::Recorded(Receipt::Existing {
+                id: decision.id.clone(),
+            }));
         }
         Ok(Self::Pending(Box::new(Pending {
             service,
             finding,
-            cutoff: current.map(|d| d.created_at),
+            current,
             kind,
             message,
             pr,
@@ -213,7 +212,11 @@ impl<'a> Decision<'a> {
 
 impl Pending<'_> {
     pub fn reusable(&self, replies: Vec<PriorReply>) -> Option<ReplyRef> {
-        disposition::reusable(replies, self.message, self.cutoff.as_deref())
+        disposition::reusable(
+            replies,
+            self.message,
+            self.current.as_ref().map(|d| d.created_at.as_str()),
+        )
     }
 
     pub fn record(self, reply: ReplyRef) -> Result<Receipt, Failure> {
@@ -226,14 +229,14 @@ impl Pending<'_> {
             ..
         } = self;
         let key = disposition::key(&service.host, &service.slug, pr, reply.id);
-        let stored = match service.record(&finding.claim_id, &key, kind, message) {
-            Ok(stored) => stored,
-            Err(error) => return Err(Receipt::Posted(reply).failure(error)),
+        let id = match service.record(&finding.claim_id, &key, kind, message) {
+            Ok(id) => id,
+            Err(error) => return Err(Failure::UnverifiedWrite { reply, error }),
         };
-        let recorded = Receipt::Recorded(reply);
-        if let Err(error) = service.confirm(&stored, &finding) {
-            return Err(recorded.failure(error));
+        let receipt = Receipt::Written { id, reply };
+        if let Err(error) = service.confirm(receipt.id(), finding) {
+            return Err(Failure::Recorded { receipt, error });
         }
-        Ok(recorded)
+        Ok(receipt)
     }
 }

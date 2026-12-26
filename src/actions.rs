@@ -37,12 +37,8 @@ struct StatusTransition<'a> {
     prior: ViewerState,
 }
 fn report_reply(reply: &ReplyRef) {
-    confirm_reply(reply, io::stdout().lock(), write_diagnostic);
-}
-
-fn confirm_reply(reply: &ReplyRef, stdout: impl AsFd, warn: impl FnOnce(std::fmt::Arguments<'_>)) {
-    if let Err(message) = write_reply_url(reply, stdout) {
-        warn(format_args!("{message}"));
+    if let Err(message) = write_reply_url(reply, io::stdout().lock()) {
+        write_diagnostic(format_args!("{message}"));
     }
 }
 
@@ -64,14 +60,7 @@ fn a_failed_confirmation_identifies_the_posted_reply_and_warns_against_repeating
         id: 501,
         url: Some("https://example.test/widgets/pulls/12#issuecomment-501".into()),
     };
-    let mut message = String::new();
-    confirm_reply(
-        &reply,
-        std::fs::File::open("/dev/null").unwrap(),
-        |warning| {
-            message = warning.to_string();
-        },
-    );
+    let message = write_reply_url(&reply, std::fs::File::open("/dev/null").unwrap()).unwrap_err();
     assert!(message.starts_with("Reply https://example.test/widgets/pulls/12#issuecomment-501 exists, but printing its URL to stdout failed: "));
     assert!(message.ends_with("Do not post it again."));
 }
@@ -329,7 +318,7 @@ fn capital(noun: &str) -> &'static str {
 }
 fn dismissed(id: u64) -> String {
     format!(
-        "Error: Item #{id} is dismissed with the review service. Use 'reopen {id} -m <why>' to reconsider it."
+        "Error: Your status on item #{id} is dismissed. Use 'reopen {id} -m <why>' to reconsider it."
     )
 }
 
@@ -338,11 +327,10 @@ fn refusal(id: u64, status: Status) -> String {
         return dismissed(id);
     }
     format!(
-        "Error: Item #{id} is already \"{}\". Use 'start' first to re-open it before changing status.",
+        "Error: Item #{id} is already \"{}\". 'start' can reopen a conversation you resolved. To clear your final status, use 'start {id}' on the same PR first.",
         status.as_str()
     )
 }
-pub const RESOLVE: &str = "for findings not from vercel, resolves the grouped inline conversation, if any, once all findings except those from vercel are agreed, acknowledged, or dismissed";
 pub use disposition::help as disposition_help;
 pub const START: &str = "reopen the conversation if you resolved it, then add eyes";
 
@@ -359,7 +347,7 @@ impl Finish {
             Self::Start => START.into(),
             Self::Settle(status) => {
                 let reaction = status.reaction().expect("a settled status has a reaction");
-                format!("{reaction}; {RESOLVE}")
+                format!("{reaction}; {}", resolution::preview())
             }
         }
     }
@@ -404,12 +392,12 @@ impl Response {
     }
     pub fn outcome(self) -> (Status, String) {
         let (status, effect) = match self {
-            Self::Agree => (Status::Agreed, RESOLVE),
+            Self::Agree => (Status::Agreed, resolution::preview()),
             Self::Disagree => (
                 Status::Disagreed,
-                "leaves its inline conversation, if any, for the reviewer to settle, reopening it only if you resolved it",
+                "leaves its inline conversation, if any, for the reviewer to settle, reopening it only if you resolved it".into(),
             ),
-            Self::Ask => (Status::AwaitingReply, "conversation resolution unchanged"),
+            Self::Ask => (Status::AwaitingReply, "conversation resolution unchanged".into()),
         };
         let reaction = status.reaction().expect("a response has a reaction");
         let actions = match self {
@@ -459,7 +447,7 @@ fn apply(forge: &Forge, verb: Verb, item: Item, message: &str, dry_run: bool) ->
     }
     match verb {
         Verb::Disposition(kind) => {
-            return disposition::dispose(forge, &item, kind, message, dry_run);
+            disposition::dispose(forge, &item, kind, message, dry_run)?;
         }
         Verb::Reply => {
             item.preview("reply (status unchanged)", "reply", message);
@@ -529,8 +517,10 @@ fn apply(forge: &Forge, verb: Verb, item: Item, message: &str, dry_run: bool) ->
                     verbose!("Applying conversation policy...");
                     if let Err(e) = transition.complete(outcome) {
                         bail!(
-                            "Warning: Reply posted and status set to {}, but the conversation state for this outcome is unconfirmed: {e:#}\nDo not repeat {name}; inspect the item in the forge and retry only its expected conversation transition if needed.\n{}",
+                            "Warning: Reply posted and status set to {}, but the conversation state for this outcome is unconfirmed: {e:#}\nDo not repeat {name}. Check the conversation in '{}'. {}\n{}",
                             outcome.as_str(),
+                            resolution::snapshot(&forge.slug, forge.pr),
+                            resolution::recovery(outcome),
                             reply_reference(&reply)
                         );
                     }

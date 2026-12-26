@@ -29,6 +29,26 @@ impl Cli {
         Ok(())
     }
 
+    const FGJ_LOG: &str = "fgj-calls";
+
+    fn record_fgj(&self, response: &str) -> Result<()> {
+        fs::write(self.0.path().join(Self::FGJ_LOG), "")?;
+        self.stub(
+            "fgj",
+            &format!(
+                "printf '%s\\n' \"$1 $2\" >> {} || exit 1\n{response}",
+                Self::FGJ_LOG
+            ),
+        )
+    }
+
+    fn fgj_calls(&self) -> Result<Vec<String>> {
+        Ok(fs::read_to_string(self.0.path().join(Self::FGJ_LOG))?
+            .lines()
+            .map(str::to_owned)
+            .collect())
+    }
+
     fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_pr-feedback"));
         cmd.current_dir(self.0.path())
@@ -86,6 +106,16 @@ fn a_lost_version_diagnostic_preserves_failure_status() -> Result<()> {
 }
 
 #[test]
+fn redirected_help_is_plain_text() -> Result<()> {
+    let output = Cli::new()?.command(&["--help"]).output()?;
+    assert!(output.status.success(), "{output:?}");
+    let help = String::from_utf8(output.stdout)?;
+    assert!(help.contains("Usage:"));
+    assert!(!help.contains('\x1b'), "{help:?}");
+    Ok(())
+}
+
+#[test]
 fn help_keeps_the_broken_pipe_status_even_without_stderr() -> Result<()> {
     let (reader, writer) = std::io::pipe()?;
     drop(reader);
@@ -98,7 +128,7 @@ fn help_keeps_the_broken_pipe_status_even_without_stderr() -> Result<()> {
     Ok(())
 }
 
-fn git_identity_error(email_command: &str) -> Result<String> {
+fn git_identity_error(name_command: &str, email_command: &str) -> Result<String> {
     let cli = Cli::new()?;
     cli.stub(
         "git",
@@ -108,7 +138,7 @@ case "$*" in
   --version) exit 0 ;;
   rev-parse*) echo true ;;
   "remote get-url origin") echo https://example.test/owner/repo ;;
-  "config user.name") echo Dev ;;
+  "config user.name") {name_command} ;;
   "config user.email") {email_command} ;;
   *) exit 99 ;;
 esac
@@ -123,15 +153,23 @@ esac
 }
 
 #[test]
+fn silent_missing_git_name_reports_the_failed_command_and_remedy() -> Result<()> {
+    let error = git_identity_error("exit 1", "exit 99")?;
+    assert_reports(&error, "Git user.name must be configured");
+    assert_reports(&error, "git config user.name exited 1");
+    Ok(())
+}
+
+#[test]
 fn missing_git_identity_explains_which_key_to_set() -> Result<()> {
-    let error = git_identity_error("exit 1")?;
+    let error = git_identity_error("echo Dev", "exit 1")?;
     assert_reports(&error, "Git user.email must be configured");
     Ok(())
 }
 
 #[test]
 fn unreadable_git_identity_preserves_the_configuration_error() -> Result<()> {
-    let error = git_identity_error("echo 'fatal: bad config line' >&2; exit 128")?;
+    let error = git_identity_error("echo Dev", "echo 'fatal: bad config line' >&2; exit 128")?;
     assert_reports(&error, "Cannot check Git user.email");
     assert_reports(&error, "fatal: bad config line");
     assert!(!error.contains("must be configured"));
@@ -278,18 +316,14 @@ printf '%s\n' 'Usage: fgj auth' 'Available commands: token'
             .env("PR_FEEDBACK_FGJ_PATH", "./fgj-test")
             .output()?,
     )?;
-    assert_reports(
-        &error,
-        "installed fgj does not print the stored login with 'fgj auth user'",
-    );
+    assert_reports(&error, "Expected one valid login line from 'fgj auth user'");
     Ok(())
 }
 
 #[test]
 fn explicit_viewer_bypasses_login_but_still_requires_a_token() -> Result<()> {
     let cli = Cli::new()?;
-    cli.stub(
-        "fgj",
+    cli.record_fgj(
         r#"
 [ "$1 $2" = "auth token" ] || exit 2
 printf '%s\n' '  '
@@ -301,6 +335,9 @@ printf '%s\n' '  '
             .output()?,
     )?;
     assert_reports(&error, "fgj auth token returned no token.");
+    let calls = cli.fgj_calls()?;
+    assert!(calls.iter().any(|call| call == "auth token"), "{calls:?}");
+    assert!(!calls.iter().any(|call| call == "auth user"), "{calls:?}");
     Ok(())
 }
 
@@ -495,7 +532,7 @@ printf '\377'
 }
 
 #[test]
-fn ownership_failure_is_not_reported_as_a_missing_repository() -> Result<()> {
+fn checkout_detection_preserves_gits_dubious_ownership_diagnostic() -> Result<()> {
     let cli = Cli::new()?;
     cli.stub(
         "git",
@@ -544,9 +581,9 @@ fn terminal_transcript(mut master: File, keys: &[u8]) -> Result<String> {
     Ok(String::from_utf8(data)?)
 }
 
-fn interactive(verb: &str, keys: &[u8]) -> Result<(Output, String)> {
+fn interactive(verb: &str, keys: &[u8]) -> Result<(Output, String, Vec<String>)> {
     let cli = Cli::new()?;
-    cli.stub("fgj", "exit 3")?;
+    cli.record_fgj("exit 3")?;
     let size = Winsize {
         ws_row: 24,
         ws_col: 80,
@@ -568,14 +605,15 @@ fn interactive(verb: &str, keys: &[u8]) -> Result<(Output, String)> {
         child.kill()?;
     }
     let output = finish(child)?;
-    Ok((output, transcript?))
+    Ok((output, transcript?, cli.fgj_calls()?))
 }
 
 #[test]
 fn terminal_edits_the_reply_and_keeps_redraws_off_stdout() -> Result<()> {
-    let (output, terminal) =
+    let (output, terminal, calls) =
         interactive("reply", b"noed\x1b[D\x1b[Dt\x1b[H\x1b[3~N\x1b[F!\x0c\r\x04")?;
     assert_eq!(output.status.code(), Some(1), "{terminal:?}");
+    assert!(calls.iter().any(|call| call == "auth token"), "{calls:?}");
     assert!(output.stdout.is_empty());
     assert!(terminal.contains("Enter your reply"), "{terminal:?}");
     assert!(terminal.contains("Noted!"), "{terminal:?}");
@@ -588,10 +626,11 @@ fn terminal_edits_the_reply_and_keeps_redraws_off_stdout() -> Result<()> {
 
 #[test]
 fn terminal_interrupt_discards_the_message_before_authentication() -> Result<()> {
-    let (output, terminal) = interactive("agree", b"Noted\r\x03")?;
+    let (output, terminal, calls) = interactive("agree", b"Noted\r\x03")?;
     assert_eq!(output.status.code(), Some(130), "{terminal:?}");
     assert!(output.stdout.is_empty());
     assert!(terminal.contains("Interrupted"), "{terminal:?}");
     assert!(!terminal.contains("fgj"), "{terminal:?}");
+    assert!(calls.is_empty(), "{calls:?}");
     Ok(())
 }

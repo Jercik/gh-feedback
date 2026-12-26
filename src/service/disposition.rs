@@ -1,5 +1,3 @@
-use std::fmt;
-
 use anyhow::{Result, anyhow, ensure};
 use chrono::DateTime;
 use serde::Deserialize;
@@ -50,9 +48,18 @@ enum DispositionKind {
     Command(Kind),
 }
 
+fn disposition_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    let id = String::deserialize(input)?;
+    if id.trim().is_empty() {
+        return Err(serde::de::Error::custom("empty disposition ID"));
+    }
+    Ok(id)
+}
+
 #[derive(Deserialize)]
 pub(super) struct Current {
-    id: String,
+    #[serde(deserialize_with = "disposition_id")]
+    pub id: String,
     kind: DispositionKind,
     rationale: String,
     pub created_at: String,
@@ -71,22 +78,12 @@ struct StoredResponse {
 
 #[derive(Deserialize)]
 struct Stored {
+    #[serde(deserialize_with = "disposition_id")]
     id: String,
     claim_id: String,
     kind: DispositionKind,
     rationale: String,
 }
-
-#[derive(Debug)]
-pub(super) struct Conflict(&'static str);
-
-impl fmt::Display for Conflict {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.0)
-    }
-}
-
-impl std::error::Error for Conflict {}
 
 impl Service {
     fn claim(&self, review_id: &str, claim_id: &str) -> Result<Option<ProjectedClaim>> {
@@ -138,9 +135,7 @@ impl Service {
             stored.claim_id == claim_id
                 && stored.kind == DispositionKind::Command(kind)
                 && stored.rationale == message,
-            Conflict(
-                "Review service returned a different disposition than the one sent; the requested disposition is unconfirmed. Inspect the claim before deciding again"
-            )
+            "Review service returned a different disposition than the one sent; the requested disposition is unconfirmed."
         );
         Ok(stored.id)
     }
@@ -151,9 +146,7 @@ impl Service {
             .and_then(|claim| claim.disposition.current);
         ensure!(
             current.is_some_and(|decision| decision.id == stored_id),
-            Conflict(
-                "disposition was superseded by a later decision; inspect the claim before deciding again"
-            )
+            "Could not confirm the recorded disposition as current."
         );
         Ok(())
     }
@@ -173,7 +166,7 @@ fn normalized(text: &str) -> String {
     crate::markers::trim_text(text).replace("\r\n", "\n")
 }
 
-pub(crate) fn reusable(
+pub(super) fn reusable(
     replies: Vec<PriorReply>,
     message: &str,
     cutoff: Option<&str>,
@@ -202,9 +195,31 @@ pub(crate) fn reusable(
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::service;
+    use super::super::tests::{dismissal_fixture, finding, service};
     use super::*;
+    use crate::service::{Failure, Receipt};
     use httpmock::prelude::*;
+
+    #[test]
+    fn current_disposition_requires_a_nonblank_id() {
+        let error = serde_json::from_value::<Current>(json!({
+            "id": "  ", "kind": "dismissed", "rationale": "Why",
+            "created_at": "2026-11-10T11:00:00Z"
+        }))
+        .err()
+        .unwrap();
+        assert_eq!(error.to_string(), "empty disposition ID");
+    }
+
+    #[test]
+    fn stored_disposition_requires_a_nonblank_id() {
+        let error = serde_json::from_value::<Stored>(json!({
+            "id": "  ", "claim_id": "C1", "kind": "dismissed", "rationale": "Why"
+        }))
+        .err()
+        .unwrap();
+        assert_eq!(error.to_string(), "empty disposition ID");
+    }
 
     fn reply(id: u64, text: &str, created_at: &str) -> PriorReply {
         PriorReply {
@@ -278,14 +293,6 @@ mod tests {
         assert_eq!(reusable(replies, "Why", None).unwrap().id, 3);
     }
 
-    fn finding() -> Finding {
-        Finding {
-            review_id: "R".into(),
-            claim_id: "C1".into(),
-            inline_path: Some("src/a.ts".into()),
-        }
-    }
-
     #[test]
     fn stops_pagination_if_the_cursor_repeats() {
         let server = MockServer::start();
@@ -355,24 +362,34 @@ mod tests {
         assert!(!current.matches(Kind::Dismissed, "New evidence"));
         assert!(!current.matches(Kind::Reopened, "Other"));
         use crate::service::Decision;
+        let subject = finding();
         let existing = Decision::check(
             service(&server),
             7,
-            finding(),
+            &subject,
             Kind::Reopened,
             "New evidence",
         )?;
+        assert_eq!(
+            existing.current_decision(),
+            "Current disposition \"D1\" matches the requested action and message."
+        );
         let Decision::Recorded(receipt) = existing else {
             panic!("a matching decision must be reused")
         };
-        assert!(receipt.reply().is_none());
-        let Decision::Pending(pending) =
-            Decision::check(service(&server), 7, finding(), Kind::Dismissed, "Why")?
-        else {
+        assert!(matches!(receipt, Receipt::Existing { id } if id == "D1"));
+        let changed = Decision::check(service(&server), 7, &subject, Kind::Dismissed, "Why")?;
+        assert_eq!(
+            changed.current_decision(),
+            "Current disposition \"D1\" differs in action or message."
+        );
+        let Decision::Pending(pending) = changed else {
             panic!("a different decision cannot be reused")
         };
         let old = reply(501, "Why", "2026-11-10T10:59:59Z");
         assert!(pending.reusable(vec![old]).is_none());
+        let newer = reply(502, "Why", "2026-11-10T11:00:01Z");
+        assert_eq!(pending.reusable(vec![newer]).unwrap().id, 502);
         let standalone = Finding {
             inline_path: None,
             ..finding()
@@ -408,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn posts_the_persisted_reply_key_and_refuses_a_later_decision() -> Result<()> {
+    fn posts_the_persisted_reply_key_and_detects_a_different_current_decision() {
         let server = MockServer::start();
         server.mock(|when, then| {
             when.method(POST)
@@ -416,7 +433,7 @@ mod tests {
                 .header("authorization", "Bearer fixture-capability")
                 .header("content-type", "application/json")
                 .json_body(json!({
-                    "disposition_key": "forgejo:code.j4k.dev:owner/repo:7:outcome:501",
+                    "disposition_key": "forgejo:forge.test:owner/repo:7:outcome:501",
                     "kind": "dismissed", "rationale": "Not a defect"
                 }));
             then.status(201).json_body(json!({"disposition": {
@@ -434,23 +451,25 @@ mod tests {
                 "items": [{
                     "id": "C1", "anchor": {"path": "src/a.ts"},
                     "disposition": {"current": {
-                        "id": "D2", "kind": "fixed", "rationale": "Fixed",
+                        "id": "D2", "kind": "dismissed", "rationale": "Not a defect",
                         "created_at": "2026-11-10T11:00:00Z"
                     }}
                 }],
                 "next_after": null
             }));
         });
-        let api = service(&server);
-        let key = key("code.j4k.dev", "owner/repo", 7, 501);
-        let stored = api.record("C1", &key, Kind::Dismissed, "Not a defect")?;
-        let error = api.confirm(&stored, &finding()).unwrap_err();
-        assert!(error.is::<Conflict>());
+        let failure = dismissal_fixture(&server, &finding(), "Not a defect")
+            .record(ReplyRef { id: 501, url: None })
+            .err()
+            .unwrap();
+        let Failure::Recorded { receipt, error } = failure else {
+            panic!("expected recorded disposition")
+        };
+        assert_eq!(receipt.id(), "D1");
         assert_eq!(
             error.to_string(),
-            "disposition was superseded by a later decision; inspect the claim before deciding again"
+            "Could not confirm the recorded disposition as current."
         );
-        Ok(())
     }
 
     #[test]
@@ -460,25 +479,19 @@ mod tests {
             when.method(POST).path("/v1/claims/C1/dispositions");
             then.json_body(json!({"disposition":{"id":"D1","claim_id":"C1","kind":"dismissed","rationale":"Other"}}));
         });
-        let pending = crate::service::Pending {
-            service: service(&server),
-            finding: finding(),
-            cutoff: None,
-            kind: Kind::Dismissed,
-            message: "Why",
-            pr: 7,
-        };
+        let subject = finding();
+        let pending = dismissal_fixture(&server, &subject, "Why");
         let failure = pending
             .record(reply(501, "Why", "2026-11-10T11:00:00Z").reference)
             .err()
             .unwrap();
-        assert_eq!(failure.recovery(), crate::service::Recovery::InspectClaim);
-        assert!(
-            matches!(failure.receipt, crate::service::Receipt::Posted(ref reply) if reply.url() == Some("https://forge.test/#501"))
-        );
+        let Failure::UnverifiedWrite { reply, error } = failure else {
+            panic!("cannot trust a different rationale")
+        };
+        assert_eq!(reply.url(), Some("https://forge.test/#501"));
         assert_eq!(
-            failure.error.to_string(),
-            "Review service returned a different disposition than the one sent; the requested disposition is unconfirmed. Inspect the claim before deciding again"
+            error.to_string(),
+            "Review service returned a different disposition than the one sent; the requested disposition is unconfirmed."
         );
     }
 }

@@ -1,8 +1,8 @@
-use super::{Finish, Item, dismissed, refusal, report_reply};
+use super::{Finish, Item, dismissed, refusal, reply_reference, report_reply};
 use crate::{
     forge::Forge,
-    model::{ReplyRef, Status},
-    service::{Decision, Failure, Kind, Receipt, Recovery},
+    model::Status,
+    service::{Decision, Failure, Finding, Kind, Receipt},
 };
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -21,9 +21,17 @@ enum Access {
     RecordedOnly(fn(u64) -> String),
 }
 
+fn restore_dismissal(id: u64) -> String {
+    format!(
+        "If the dismissal reaction failed, check {}. Retry 'dismiss' only if the check succeeds, the disposition ID from the original warning is still current and the action and message match. Otherwise, review the finding again.",
+        plan(Kind::Dismissed).verification_command(id)
+    )
+}
+
 fn not_dismissed(id: u64) -> String {
     format!(
-        "Error: Item #{id} is not dismissed; 'reopen' reconsiders a dismissal. Use 'start' for other items."
+        "Error: Your status on item #{id} is not dismissed. To work on it without a pending dismissal, use 'start {id}' on the same PR. {}",
+        restore_dismissal(id)
     )
 }
 
@@ -50,10 +58,14 @@ pub(super) fn plan(kind: Kind) -> Plan {
             noun: "reopening",
             outcome: "reopened",
             finish: Finish::Start,
-            missing_finding: not_dismissed,
+            missing_finding: |id| {
+                format!(
+                    "Error: #{id} is not a review-service finding. Use 'start {id}' to work on the item."
+                )
+            },
             check: |id, status| match status {
                 Status::Dismissed => Ok(Access::NewOrRecorded),
-                s if s.done() => bail!(not_dismissed(id)),
+                s if s.done() => bail!("{} {}", refusal(id, s), restore_dismissal(id)),
                 _ => Ok(Access::RecordedOnly(not_dismissed)),
             },
         },
@@ -81,45 +93,45 @@ impl Plan {
         )
     }
 
-    fn warning(&self, id: u64, failure: Failure) -> anyhow::Error {
+    fn verification_command(&self, id: u64) -> String {
+        format!(
+            "'{} {id} --dry-run --verbose' with the original message and any original --repo and --pr options",
+            self.name
+        )
+    }
+
+    fn warning(&self, id: u64, finding: &Finding, failure: Failure) -> anyhow::Error {
         let outcome = self.outcome;
-        let recovery = failure.recovery();
-        let Failure { receipt, error } = failure;
-        let landed = match &receipt {
-            Receipt::Posted(reply) => posted(reply),
-            Receipt::Recorded(reply) => {
-                format!(
-                    "{} and {outcome} recorded with the review service",
-                    posted(reply)
-                )
-            }
-            Receipt::AlreadyRecorded => {
-                format!("The {outcome} disposition is already recorded with the review service")
+        let (landed, error, instruction, reply) = match failure {
+            Failure::UnverifiedWrite { reply, error } => (
+                "The reply exists".into(),
+                error,
+                "The write is unverified. Do not retry automatically: you could post another reply or override a newer decision.".to_owned(),
+                Some(reply),
+            ),
+            Failure::Recorded { receipt, error } => {
+                let instruction = format!("Resume only if the check succeeds, the current disposition ID is {:?} and the action and message match.", receipt.id());
+                let (landed, reply) = match receipt {
+                    Receipt::Written { reply, .. } => (
+                        format!("The reply exists and the review service recorded the {outcome} disposition"),
+                        Some(reply),
+                    ),
+                    Receipt::Existing { .. } => (
+                        format!("The {outcome} disposition was already recorded with the review service"),
+                        None,
+                    ),
+                };
+                (landed, error, instruction, reply)
             }
         };
-        let mut warning = format!("Warning: {landed}, but a later step failed: {error:#}");
-        if recovery != Recovery::InspectClaim {
-            warning.push_str(&format!(
-                "\nRerun '{} {id}' with the same message and any original --repo and --pr options to complete the missing steps.",
-                self.name
-            ));
-            if recovery == Recovery::RetryMayPost {
-                warning.push_str(
-                    " A retry may post another reply if it cannot identify the earlier one.",
-                );
-            }
-        }
-        if let Some(url) = receipt.reply().and_then(ReplyRef::url) {
-            warning.push_str(&format!("\nReply URL: {url}"));
+        let mut warning = format!(
+            "Warning: {landed}, but a later step failed: {error:#}\nCheck {finding} using {}. {instruction}",
+            self.verification_command(id)
+        );
+        if let Some(reply) = reply {
+            warning.push_str(&format!("\n{}", reply_reference(&reply)));
         }
         anyhow!(warning)
-    }
-}
-
-fn posted(reply: &ReplyRef) -> String {
-    match reply.url() {
-        Some(url) => format!("Reply posted ({url})"),
-        None => format!("Reply #{} posted", reply.id),
     }
 }
 
@@ -138,7 +150,8 @@ pub(super) fn dispose(
     let transition = item.transition(forge)?;
     let access = (plan.check)(id, transition.status())?;
 
-    let decision = Decision::read(forge, finding, kind, message)?;
+    let decision = Decision::read(forge, &finding, kind, message)?;
+    crate::verbose!("{}", decision.current_decision());
     match &decision {
         Decision::Recorded(_) => {
             item.found();
@@ -155,7 +168,6 @@ pub(super) fn dispose(
         }
     }
     if dry_run {
-        crate::write_diagnostic(format_args!("Dry run: no changes made."));
         return Ok(());
     }
 
@@ -172,15 +184,15 @@ pub(super) fn dispose(
             crate::verbose!("Recording {} with the review service...", plan.outcome);
             pending
                 .record(reply)
-                .map_err(|failure| plan.warning(id, failure))?
+                .map_err(|failure| plan.warning(id, &finding, failure))?
         }
     };
     crate::verbose!("Finishing the item...");
     if let Err(error) = plan.finish.apply(&transition) {
-        return Err(plan.warning(id, receipt.failure(error)));
+        return Err(plan.warning(id, &finding, Failure::Recorded { receipt, error }));
     }
     crate::verbose!("{} {kind:?} #{}.", crate::success(), item.id);
-    if let Some(reply) = receipt.reply() {
+    if let Receipt::Written { reply, .. } = &receipt {
         report_reply(reply);
     }
     Ok(())
@@ -189,46 +201,106 @@ pub(super) fn dispose(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::ReplyRef;
+    use crate::service::{FINDING_BODY, parse_inline_finding};
+
+    fn finding() -> Finding {
+        parse_inline_finding(Some(-2), "src/a.rs", FINDING_BODY).unwrap()
+    }
+
+    #[test]
+    fn pending_reopen_explains_how_to_finish_a_partial_dismissal() -> Result<()> {
+        let Access::RecordedOnly(reason) = (plan(Kind::Reopened).check)(301, Status::Pending)?
+        else {
+            panic!("a new reopening requires a dismissal");
+        };
+        assert_eq!(
+            reason(301),
+            "Error: Your status on item #301 is not dismissed. To work on it without a pending dismissal, use 'start 301' on the same PR. If the dismissal reaction failed, check 'dismiss 301 --dry-run --verbose' with the original message and any original --repo and --pr options. Retry 'dismiss' only if the check succeeds, the disposition ID from the original warning is still current and the action and message match. Otherwise, review the finding again."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reopening_after_acknowledgment_requires_start_before_restoring_a_dismissal() {
+        let error = (plan(Kind::Reopened).check)(301, Status::Acknowledged)
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            "Error: Item #301 is already \"acknowledged\". 'start' can reopen a conversation you resolved. To clear your final status, use 'start 301' on the same PR first. If the dismissal reaction failed, check 'dismiss 301 --dry-run --verbose' with the original message and any original --repo and --pr options. Retry 'dismiss' only if the check succeeds, the disposition ID from the original warning is still current and the action and message match. Otherwise, review the finding again."
+        );
+    }
+
     #[test]
     fn finishing_an_existing_decision_needs_no_reply_url() {
-        assert_eq!(
-            plan(Kind::Reopened)
-                .warning(301, Receipt::AlreadyRecorded.failure(anyhow!("timeout")))
-                .to_string(),
-            "Warning: The reopened disposition is already recorded with the review service, but a later step failed: timeout\nRerun 'reopen 301' with the same message and any original --repo and --pr options to complete the missing steps."
+        let warning = plan(Kind::Reopened)
+            .warning(
+                301,
+                &finding(),
+                Failure::Recorded {
+                    receipt: Receipt::Existing { id: "D1".into() },
+                    error: anyhow!("timeout"),
+                },
+            )
+            .to_string();
+        assert!(
+            warning.contains("reopened disposition was already recorded"),
+            "{warning}"
+        );
+        assert!(!warning.contains("reply"), "{warning}");
+    }
+
+    #[test]
+    fn a_failed_write_after_a_reply_reports_the_url_and_warns_against_repeating_it() {
+        let warning = plan(Kind::Reopened)
+            .warning(
+                301,
+                &finding(),
+                Failure::UnverifiedWrite {
+                    reply: ReplyRef {
+                        id: 501,
+                        url: Some("https://forge.test/#501".into()),
+                    },
+                    error: anyhow!("write failed"),
+                },
+            )
+            .to_string();
+        assert!(
+            warning.starts_with("Warning: The reply exists, but a later step failed: write failed"),
+            "{warning}"
+        );
+        assert!(
+            warning.contains(
+                "Check claim 01M71ZA6QAKR3HA7G41W0553BP in review 01M71ZA6QAKR3HA7G41W0553BN"
+            ),
+            "{warning}"
+        );
+        assert!(warning.contains("Do not retry automatically"), "{warning}");
+        assert!(
+            warning.ends_with("Reply URL: https://forge.test/#501"),
+            "{warning}"
         );
     }
 
     #[test]
-    fn a_failed_write_after_a_reply_reports_the_url_and_how_to_resume() {
-        let failure = Receipt::Posted(ReplyRef {
-            id: 501,
-            url: Some("https://forge.test/#501".into()),
-        })
-        .failure(anyhow!(
-            "Review service POST /v1/claims/C1/dispositions failed (503)"
-        ));
-        let warning = plan(Kind::Reopened).warning(301, failure);
+    fn confirmation_failure_reports_the_recorded_decision_and_existing_reply_id() {
+        let warning = plan(Kind::Dismissed)
+            .warning(
+                301,
+                &finding(),
+                Failure::Recorded {
+                    receipt: Receipt::Written {
+                        id: "D1".into(),
+                        reply: ReplyRef { id: 501, url: None },
+                    },
+                    error: anyhow!("confirmation timed out"),
+                },
+            )
+            .to_string();
         assert_eq!(
-            warning.to_string(),
-            "Warning: Reply posted (https://forge.test/#501), but a later step failed: Review service POST /v1/claims/C1/dispositions failed (503)\nRerun 'reopen 301' with the same message and any original --repo and --pr options to complete the missing steps. A retry may post another reply if it cannot identify the earlier one.\nReply URL: https://forge.test/#501"
-        );
-    }
-
-    #[test]
-    fn a_reused_reply_without_a_url_is_identified_by_comment_id() {
-        let prior = crate::model::PriorReply {
-            reference: ReplyRef { id: 501, url: None },
-            text: "The issue is fixed".into(),
-            created_at: None,
-        };
-        let selected = crate::service::reusable(vec![prior], "The issue is fixed", None).unwrap();
-        let receipt = Receipt::Posted(selected);
-        assert_eq!(receipt.reply().unwrap().url(), None);
-        let warning = plan(Kind::Dismissed).warning(301, receipt.failure(anyhow!("timeout")));
-        assert_eq!(
-            warning.to_string(),
-            "Warning: Reply #501 posted, but a later step failed: timeout\nRerun 'dismiss 301' with the same message and any original --repo and --pr options to complete the missing steps. A retry may post another reply if it cannot identify the earlier one."
+            warning,
+            "Warning: The reply exists and the review service recorded the dismissed disposition, but a later step failed: confirmation timed out\nCheck claim 01M71ZA6QAKR3HA7G41W0553BP in review 01M71ZA6QAKR3HA7G41W0553BN using 'dismiss 301 --dry-run --verbose' with the original message and any original --repo and --pr options. Resume only if the check succeeds, the current disposition ID is \"D1\" and the action and message match.\nReply ID: 501"
         );
     }
 }
@@ -252,7 +324,7 @@ mod standalone {
     }
 
     #[test]
-    fn a_standalone_dismissal_can_be_reopened_with_an_existing_pr_reply() -> Result<()> {
+    fn a_standalone_dismissal_allows_reopening_and_finds_only_the_viewers_replies() -> Result<()> {
         let server = MockServer::start();
         let forge = fixture(&server);
         server.mock(|when, then| {
@@ -278,10 +350,10 @@ mod standalone {
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].reference.id, 402);
         assert_eq!(replies[0].text, "New evidence");
-        let selected =
-            crate::service::reusable(replies, "New evidence", Some("2026-11-10T11:00:00Z"))
-                .unwrap();
-        assert_eq!(selected.id, 402);
+        assert_eq!(
+            replies[0].created_at.as_deref(),
+            Some("2026-11-10T11:01:00Z")
+        );
         Ok(())
     }
 

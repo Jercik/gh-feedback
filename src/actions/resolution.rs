@@ -73,8 +73,29 @@ pub(super) const PRESERVED: &str =
     "conversation resolution belongs to another user and was preserved";
 const UNKNOWN: &str =
     "conversation resolution was not attempted because its native grouping could not be determined";
-const IGNORED: &str = "acting on a finding from vercel does not resolve its conversation";
+static IGNORED: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "acting on a finding from {} does not resolve its conversation",
+        User::IGNORED_LOGIN
+    )
+});
 const DEFERRED: &str = "conversation resolution deferred until its other findings settle";
+pub(super) fn preview() -> String {
+    let ignored = User::IGNORED_LOGIN;
+    let statuses = Status::SETTLED.map(Status::as_str).join(", ");
+    format!(
+        "skips resolution if the target is from {ignored}. Otherwise it tries to resolve the inline conversation, if any, once your status on every other non-{ignored} finding in that conversation is one of: {statuses}. Check stderr for skipped resolution"
+    )
+}
+
+pub(super) fn recovery(outcome: Status) -> &'static str {
+    if outcome.settled() {
+        "Resolve it only if it is open and meets the conditions in the README’s Conversation resolution section."
+    } else {
+        "Reopen it only if you are still the resolver."
+    }
+}
+
 enum Plan {
     Keep,
     Skip(&'static str),
@@ -107,7 +128,7 @@ fn plan(forge: &Forge, id: u64, outcome: Status) -> Result<Plan> {
         return Ok(Plan::Keep);
     }
     if target.user.ignored() {
-        return Ok(Plan::Skip(IGNORED));
+        return Ok(Plan::Skip(&IGNORED));
     }
     let Some(others) = siblings(&all, target) else {
         return Ok(Plan::Skip(UNKNOWN));
@@ -151,9 +172,14 @@ enum Skipped {
     Unsupported(String),
 }
 
+pub(super) fn snapshot(slug: &str, pr: u64) -> String {
+    format!("pr-feedback snapshot --repo {slug} --pr {pr}")
+}
+
 fn ack_recovery(id: u64, slug: &str, pr: u64) -> String {
     format!(
-        "Warning: Forgejo may already have resolved the conversation for #{id}. Check the resolver and your reactions in 'pr-feedback snapshot --repo {slug} --pr {pr}' before retrying ack"
+        "Warning: Forgejo may already have resolved the conversation for #{id}. Check the resolver and your reactions in '{}' before retrying ack",
+        snapshot(slug, pr)
     )
 }
 
@@ -291,16 +317,18 @@ mod tests {
         let forge = crate::forge::fixture(&server);
         assert!(matches!(
             plan(&forge, 2, Status::Agreed)?,
-            Plan::Skip(DEFERRED)
+            Plan::Skip("conversation resolution deferred until its other findings settle")
         ));
         assert!(matches!(plan(&forge, 1, Status::Agreed)?, Plan::Resolve));
         assert!(matches!(
             plan(&forge, 3, Status::Acknowledged)?,
-            Plan::Skip(IGNORED)
+            Plan::Skip("acting on a finding from vercel does not resolve its conversation")
         ));
         assert!(matches!(
             plan(&forge, 4, Status::Agreed)?,
-            Plan::Skip(UNKNOWN)
+            Plan::Skip(
+                "conversation resolution was not attempted because its native grouping could not be determined"
+            )
         ));
         Ok(())
     }

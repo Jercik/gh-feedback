@@ -42,6 +42,29 @@ fn measures_rationales_in_utf16_units_and_rejects_nul() {
     assert!(rationale("a\0b").is_err());
 }
 
+pub(super) fn dismissal_fixture<'a>(
+    server: &httpmock::MockServer,
+    finding: &'a Finding,
+    message: &'a str,
+) -> Pending<'a> {
+    Pending {
+        service: service(server),
+        finding,
+        current: None,
+        kind: Kind::Dismissed,
+        message,
+        pr: 7,
+    }
+}
+
+pub(super) fn finding() -> Finding {
+    Finding {
+        review_id: "R".into(),
+        claim_id: "C1".into(),
+        inline_path: Some("src/a.ts".into()),
+    }
+}
+
 pub(super) fn service(server: &MockServer) -> Service {
     Service::new(
         "forge.test",
@@ -49,6 +72,61 @@ pub(super) fn service(server: &MockServer) -> Service {
         server.base_url(),
         "fixture-capability".into(),
     )
+}
+
+#[test]
+fn a_mismatched_claim_cannot_confirm_the_write() {
+    let server = MockServer::start();
+    let subject = finding();
+    let pending = dismissal_fixture(&server, &subject, "Why");
+    let write = server.mock(|when,then|{
+        when.method(POST).path(format!("/v1/claims/{}/dispositions",pending.finding.claim_id));
+        then.status(201).json_body(json!({"disposition":{"id":"D1","claim_id":"other","kind":pending.kind,"rationale":pending.message}}));
+    });
+    let failure = pending
+        .record(ReplyRef { id: 501, url: None })
+        .err()
+        .unwrap();
+    write.assert_calls(1);
+    let Failure::UnverifiedWrite { reply, error } = failure else {
+        panic!("a different claim cannot confirm this write")
+    };
+    assert_eq!(reply.id, 501);
+    assert_eq!(
+        error.to_string(),
+        "Review service returned a different disposition than the one sent; the requested disposition is unconfirmed."
+    );
+}
+
+#[test]
+fn a_failed_confirmation_read_keeps_the_recorded_receipt() {
+    let server = MockServer::start();
+    let subject = finding();
+    let pending = dismissal_fixture(&server, &subject, "Why");
+    let write = server.mock(|when,then|{
+        when.method(POST).path(format!("/v1/claims/{}/dispositions",pending.finding.claim_id));
+        then.status(201).json_body(json!({"disposition":{"id":"D1","claim_id":pending.finding.claim_id,"kind":pending.kind,"rationale":pending.message}}));
+    });
+    let read = server.mock(|when, then| {
+        when.method(GET)
+            .path(format!("/v1/reviews/{}/claims", pending.finding.review_id));
+        then.status(503);
+    });
+    let failure = pending
+        .record(ReplyRef { id: 501, url: None })
+        .err()
+        .unwrap();
+    write.assert_calls(1);
+    read.assert_calls(1);
+    let Failure::Recorded { receipt, error } = failure else {
+        panic!("expected recorded disposition")
+    };
+    assert!(format!("{error:#}").contains("failed (503)"));
+    let Receipt::Written { id, reply } = receipt else {
+        panic!("expected receipt for the write")
+    };
+    assert_eq!(id, "D1");
+    assert_eq!(reply.id, 501);
 }
 
 #[test]

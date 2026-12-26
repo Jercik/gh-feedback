@@ -1,6 +1,6 @@
 [package]
 name = "pr-feedback"
-version = "7.2.1"
+version = "7.2.2"
 edition = "2024"
 rust-version = "1.90.0"
 description = "Read and answer feedback on a Forgejo pull request"

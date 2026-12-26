@@ -269,20 +269,20 @@ pub fn checkout() -> Result<String> {
     let (text, stderr) = run("repoq", &["forge", "--json"])?;
     let slug = detect(&text, &stderr)?;
     for key in ["user.name", "user.email"] {
-        let configured = match git(&["config", key]) {
-            Ok(value) => !value.is_empty(),
-            Err(error)
-                if error
-                    .downcast_ref::<CommandFailure>()
-                    .is_some_and(|failure| {
-                        failure.status.code() == Some(1) && failure.diagnostic.is_empty()
-                    }) =>
+        let missing = || format!("Error: Git {key} must be configured.");
+        let value = git(&["config", key]).map_err(|error| {
+            if error
+                .downcast_ref::<CommandFailure>()
+                .is_some_and(|failure| {
+                    failure.status.code() == Some(1) && failure.diagnostic.is_empty()
+                })
             {
-                false
+                error.context(missing())
+            } else {
+                error.context(format!("Cannot check Git {key}"))
             }
-            Err(error) => return Err(error.context(format!("Cannot check Git {key}"))),
-        };
-        ensure!(configured, "Error: Git {key} must be configured.");
+        })?;
+        ensure!(!value.is_empty(), missing());
     }
     Ok(slug)
 }
@@ -330,7 +330,7 @@ pub fn viewer(host: &str) -> Result<String> {
     let name = fgj(&["auth", "user", "--hostname", host])?;
     let login = name.strip_suffix('\n').filter(|s| valid_login(s));
     Ok(login.with_context(|| {
-        format!("Error: installed fgj does not print the stored login with 'fgj auth user'; install the j4k build {FGJ_MINIMUM} or newer")
+        format!("Error: Expected one valid login line from 'fgj auth user'. Check the stored login and make sure you have the j4k fgj build {FGJ_MINIMUM} or newer.")
     })?.to_owned())
 }
 

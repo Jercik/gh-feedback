@@ -130,7 +130,7 @@ EOF
 # Mark as disagreed/won't fix
 pr-feedback disagree 123456 -m 'Intentional, see docs'
 
-# Reject a review-service finding until it is reopened (see "Dismissing review-service findings")
+# Reject a review-service finding until it is reopened (see "Dismissing and reopening review-service findings")
 pr-feedback dismiss 123456 -m 'Not a defect: the caller validates the input first'
 
 # Reconsider a dismissal
@@ -151,24 +151,31 @@ pr-feedback agree 123456 -m 'Fixed' --dry-run --verbose
 
 ## Commands
 
+### Read-only commands
+
 | Command                                    | Description                                                                                                                                                                                                                          |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `summary`                                  | Get PR feedback with semantic status                                                                                                                                                                                                 |
 | [`snapshot`](#complete-feedback-snapshots) | Read a complete, versioned feedback snapshot                                                                                                                                                                                         |
 | [`review`](#review-service-facts)          | Read the review service's facts for the PR's automated review                                                                                                                                                                        |
 | `detail <id>`                              | Fetch an item's full untruncated content and the PR comment replies attached to it                                                                                                                                                   |
-| `start <id>`                               | Mark as work-in-progress (reopens the conversation if you resolved it, then adds 👀 `eyes`)                                                                                                                                               |
-| `agree <id> -m "..."`                      | Fixed (reply + 👍 `+1`; resolves its inline conversation, if any, when [ready](#conversation-resolution))                                                                                                                          |
-| `disagree <id> -m "..."`                   | Won't fix (reply + 👎 `-1`; leaves its inline conversation, if any, for the reviewer to resolve, reopening it only if you resolved it)                                                                                           |
-| `dismiss <id> -m "..."`                    | Reject a [review-service finding](#dismissing-review-service-findings) until reopened (reply + 🎉 `hooray`; resolves its inline conversation, if any, when [ready](#conversation-resolution))                                                       |
-| `reopen <id> -m "..."`                     | Reconsider a dismissal (reply; records the reopening with the review service, then works like `start`)                                                                                                                               |
-| `ask <id> -m "..."`                        | Need clarification (reply + 😕 `confused`; conversation resolution unchanged)                                                                                                                                                             |
-| `ack <id>`                                 | Acknowledge noise (🚀 `rocket`; resolves its inline conversation, if any, when [ready](#conversation-resolution))                                                                                                                         |
-| `reply <id> -m "..."`                      | Reply only (status, reactions and conversation unchanged)                                                                                                                                                                            |
 
-If `summary`, `snapshot`, `detail`, `review`, `--version` or `--help` cannot
+If a read-only command, `--version` or `--help` cannot
 write its result to stdout, the command exits with status 141 for a broken
 pipe or 1 for other output errors.
+
+### Actions
+
+| Command                                    | Description                                                                                                                                                                                                                          |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `start <id>`                               | Mark as work-in-progress (reopens the conversation if you resolved it, then adds 👀 `eyes`)                                                                                                                                               |
+| `agree <id> -m "..."`                      | Fixed (reply + 👍 `+1`; tries to resolve its inline conversation, if any, when [ready](#conversation-resolution))                                                                                                                          |
+| `disagree <id> -m "..."`                   | Won't fix (reply + 👎 `-1`; leaves its inline conversation, if any, for the reviewer to resolve, reopening it only if you resolved it)                                                                                           |
+| `dismiss <id> -m "..."`                    | Reject a [review-service finding](#dismissing-and-reopening-review-service-findings) until reopened (reply + 🎉 `hooray`; tries to resolve its inline conversation, if any, when [ready](#conversation-resolution))                                                       |
+| `reopen <id> -m "..."`                     | Reconsider a [dismissal](#dismissing-and-reopening-review-service-findings) (reply; records the reopening with the review service, then works like `start`)                                                                                                                               |
+| `ask <id> -m "..."`                        | Need clarification (reply + 😕 `confused`; conversation resolution unchanged)                                                                                                                                                             |
+| `ack <id>`                                 | Acknowledge noise (🚀 `rocket`; tries to resolve its inline conversation, if any, when [ready](#conversation-resolution))                                                                                                                         |
+| `reply <id> -m "..."`                      | Reply only (status, reactions and conversation unchanged)                                                                                                                                                                            |
 
 After all requested changes succeed, a command that posted or reused a reply
 prints the reply URL to stdout.
@@ -177,18 +184,20 @@ with the URL. If Forgejo provides a comment ID but no URL, the command
 reports the ID on stderr instead. Don't repost a reply just because
 its confirmation is missing after a successful command.
 
-An item is settled once it is agreed, acknowledged or dismissed; a disagreed item leaves its conversation for the reviewer.
-
 ### Conversation resolution
+
+A finding is settled for you when your status on it is `agreed`, `acknowledged` or `dismissed`. If you disagree, the reviewer decides when to resolve the conversation.
 
 Plain PR comments (Forgejo issue comments) have no conversation to resolve.
 Their status depends on reactions.
 
 Each finding in an inline conversation has its own reactions. Acting on a
 finding from `vercel` never resolves the conversation. For any other finding,
-the CLI resolves the conversation once all findings except those from
-`vercel` are [settled](#commands). If Forgejo provides too little information
-to group the findings, the CLI leaves the conversation open.
+the CLI tries to resolve the conversation once all findings except those from
+`vercel` are settled. If Forgejo provides too little information
+to group the findings, the CLI leaves the conversation open. If Forgejo
+doesn't support conversation resolution, the command can succeed without
+resolving the conversation. Check stderr for a skip notice.
 
 The CLI reopens a conversation only if you resolved it. Reopening leaves
 sibling reactions unchanged. Check the conversation’s `resolver` in [`snapshot`](#complete-feedback-snapshots) to see who resolved it.
@@ -304,19 +313,30 @@ Exit 0 means a document was printed, including one with `summary: null`. A fetch
 
 The service address and capability token come from `REVIEW_SERVICE_URL` and `REVIEW_CAPABILITY_TOKEN`, which must be set together. Without them, the command reads `repos/<host>/<owner>/<repo>.json` under the `j4k-review` configuration directory: `~/Library/Preferences/j4k-review/` on macOS. On Linux it is `$XDG_CONFIG_HOME/j4k-review/` when `XDG_CONFIG_HOME` is set and nonempty, otherwise `~/.config/j4k-review/`. The file holds `{ "serviceUrl": "...", "capabilityToken": "..." }` and must be a regular file that only its owner can access (`chmod 600`). The service URL must be a credential-free `https:` origin. Requests have a 20-second timeout.
 
-### Dismissing review-service findings
+### Dismissing and reopening review-service findings
 
 You can dismiss or reopen a review-service finding whether Actions posted it as a plain PR comment or an inline review comment. Copying a finding into your own comment does not make it dismissible.
 
-`dismiss` replies to the finding and records a `dismissed` disposition with the review service. That keeps the finding closed in later reviews until `reopen` reconsiders it. After confirming the disposition, `dismiss` adds the hooray reaction (🎉) and resolves its inline conversation, if any, when [ready](#conversation-resolution). On an item that is not a review-service finding, `dismiss` fails with `Error: #<id> is not a review-service finding; use 'disagree'.`
+`dismiss` replies to the finding and records a `dismissed` disposition with the review service. That keeps the finding closed in later reviews until `reopen` reconsiders it. After confirming the disposition, `dismiss` adds the hooray reaction (🎉) and tries to resolve its inline conversation, if any, when [ready](#conversation-resolution). On an item that is not a review-service finding, `dismiss` fails with `Error: #<id> is not a review-service finding; use 'disagree'.`
 
 The command needs the same [service credentials](#review-service-facts) as `review`. `--dry-run` makes no writes and cannot confirm that the conversation will resolve. For an open conversation, the CLI checks whether sibling findings allow resolution only after recording the dismissal and adding the reaction. Once your dismissal completes, only `reopen` changes your status on the finding because it also reverses the service decision. You can still use `reply` to comment.
 
-If a later step fails after the reply landed, the command exits 1 and says what landed. Unless it reports that a later or different decision is recorded on the claim, rerun it with the same message. The command skips a matching recorded decision. Otherwise it may post another reply. It can reuse your matching reply only if there is no current decision or the reply is newer than that decision. Equal timestamps do not count. The warning identifies a posted reply by URL or, if Forgejo returned no URL, by comment ID.
+If Forgejo reports that a POST landed under another account, correct the login stored by `fgj` and check what that account posted before acting again. Repeating the command can duplicate a reply.
 
-If the service records your dismissal but Forgejo rejects the 🎉 reaction, rerun `dismiss` with the same message before making another status change. Ordinary status commands check your reactions, not the service decision, so they can still succeed while your reaction is missing.
+If a step fails after `dismiss` or `reopen` posts or reuses a reply, the command exits 1. A warning that says the reply exists gives its URL or, if Forgejo returned no URL, its comment ID. The Forgejo item and reply numbers identify comments, not the service decision.
 
-`reopen <id> -m "..."` reconsiders a dismissal. It replies, records a `reopened` disposition, reopens the conversation if you resolved it, and sets the eyes reaction. A later `dismiss` can reuse a matching reply posted after the reopening.
+If the dismissal reaction failed, finish the dismissal before making another status change. Ordinary status commands check reactions, not the service decision, so they can still succeed while the reaction is missing. If you already set another final status, it blocks verification. `start` can reopen a conversation you resolved. If you accept that and want to clear your final status, run `start` on the same item and PR before verification.
+
+Before retrying, repeat the original command **with `--dry-run --verbose`**. Keep the same message and any original `--repo` and `--pr` options. The CLI checks the review service without writing and reports the current disposition ID and whether the action and message match.
+
+- If the check succeeds, compare the current disposition ID with the disposition ID in the warning. Rerun without `--dry-run` to finish the Forgejo steps only if the IDs, action and message match.
+- Stop if the check fails, the warning gave no disposition ID, the service has no current disposition or the details differ. A new decision can supersede yours even with identical text. Review the finding again before making another decision.
+
+Another reviewer can still change the decision between commands.
+
+Both `dismiss` and `reopen` skip a matching recorded decision. Otherwise they may post another reply. They can reuse your matching reply only if there is no current decision or the reply is newer than that decision. Timestamps in the same millisecond count as equal and prevent reuse.
+
+`reopen <id> -m "..."` reconsiders a dismissal. It replies, records a `reopened` disposition, reopens the conversation if you resolved it, and sets the eyes reaction.
 
 ### Summary Output
 
@@ -328,14 +348,14 @@ Status combines your reactions with resolution state:
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `pending`        | Needs attention (none of your reactions sets a status)                                                                 |
 | `in-progress`    | Work started, or reactions and resolution disagree (e.g. conflicting final reactions, resolved with no final reaction) |
-| `awaiting-reply` | Asked a question (😕); a reply does not clear the reaction                                                              |
+| `awaiting-reply` | Asked a question (😕) with no final reaction. A reply leaves 😕 in place. A resolved conversation shows `in-progress` instead.                                                              |
 | `agreed`         | Fixed (👍; the conversation may stay open, see [Conversation resolution](#conversation-resolution))                    |
 | `disagreed`      | Won't fix (👎; `disagree` never resolves the conversation)                                                             |
 | `acknowledged`   | Noted, no action (🚀; the conversation may stay open)                                                                  |
-| `dismissed`      | Review-service finding rejected until reopened (🎉; resolves its inline conversation, if any, when [ready](#conversation-resolution))  |
+| `dismissed`      | Your 🎉 counts as dismissal only on a review-service finding. The [conversation may stay open](#conversation-resolution).  |
 
-When a reply cannot thread under its item, `reply` and the outcome commands post a PR
-comment that starts with `> Replying to comment #<id>` (or `review #<id>`,
+When a command cannot thread a reply under its item, it posts a PR comment
+that starts with `> Replying to comment #<id>` (or `review #<id>`,
 `review comment #<id>`). The ID can name another such comment rather than an item.
 When the viewer wrote it, `summary` follows the markers from comment to comment until it
 reaches an item, and lists the comment among that item's responses, like a threaded reply.
@@ -368,7 +388,7 @@ has no line. A review body and a PR comment have no location.
 - **Non-TTY / `--porcelain`**: Tab-separated values (TSV) for scripting
 - `--json`: Machine-readable JSON output
 
-### Summary TSV columns
+#### TSV columns
 
 ```
 ID  TIMESTAMP  STATUS  AUTHOR  LOCATION  BODY  RESPONSES
@@ -402,12 +422,14 @@ pr-feedback summary --json | jq '.items[0]'
 
 ## Share the agent rule
 
+Use the rule as written when `pr-feedback` is on the agent’s `PATH`. For a pnpm project dependency, replace `pr-feedback` with `pnpm exec pr-feedback` in the rule’s commands.
+
 Add the rule below to `AGENTS.md` in the repository root. For Claude Code, put `@AGENTS.md` on its own line in `CLAUDE.md` in the same directory. This imports the rule without a second copy.
 
 ```markdown
 # Rule: pr-feedback CLI Usage
 
-`pr-feedback` is a globally available CLI. Prefer it over raw `fgj` commands for PR feedback operations: reading a PR's feedback, and replying to and settling each item. Every command operates on the current branch's PR unless you pass `--pr <number>` (and `--repo <owner/repo>` outside origin's repository).
+Prefer `pr-feedback` over raw `fgj` commands for PR feedback operations: reading a PR's feedback, and replying to and settling each item. Every command operates on the current branch's PR unless you pass `--pr <number>` (and `--repo <owner/repo>` outside origin's repository).
 
 Before first use in a session, run `pr-feedback --help` and subcommand help (e.g., `pr-feedback agree --help`) to learn available commands and options.
 ```

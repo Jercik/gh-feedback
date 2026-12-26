@@ -122,7 +122,7 @@ fn ask_rejects_an_agreed_comment_but_reply_succeeds() -> Result<()> {
         )
         .unwrap_err()
         .to_string(),
-        "Error: Item #401 is already \"agreed\". Use 'start' first to re-open it before changing status."
+        "Error: Item #401 is already \"agreed\". 'start' can reopen a conversation you resolved. To clear your final status, use 'start 401' on the same PR first."
     );
     posted.assert_calls(0);
     actions::run(&forge, actions::Verb::Reply, 401, "Noted", false)?;
@@ -593,7 +593,7 @@ fn a_missing_target_after_disagreement_reports_the_completed_writes() {
     .unwrap_err();
     assert_eq!(
         error.to_string(),
-        "Warning: Reply posted and status set to disagreed, but the conversation state for this outcome is unconfirmed: could not find inline comment #401 while checking its resolution\nDo not repeat disagree; inspect the item in the forge and retry only its expected conversation transition if needed.\nReply URL: https://forge.test/reply"
+        "Warning: Reply posted and status set to disagreed, but the conversation state for this outcome is unconfirmed: could not find inline comment #401 while checking its resolution\nDo not repeat disagree. Check the conversation in 'pr-feedback snapshot --repo owner/repo --pr 7'. Reopen it only if you are still the resolver.\nReply URL: https://forge.test/reply"
     );
     posted.assert();
     marked.assert();
