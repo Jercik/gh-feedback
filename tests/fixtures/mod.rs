@@ -9,7 +9,7 @@ pub fn finish(mut child: Child) -> Result<Output> {
     if child.wait_timeout(Duration::from_secs(10))?.is_none() {
         child.kill()?;
         child.wait()?;
-        bail!("pr-feedback did not exit");
+        bail!("Child process did not exit before the timeout");
     }
     Ok(child.wait_with_output()?)
 }

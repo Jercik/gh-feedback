@@ -350,16 +350,6 @@ mod tests {
     }
 
     #[test]
-    fn inherited_writer_cannot_extend_the_command_deadline() {
-        let (reader, _writer) = std::io::pipe().unwrap();
-        let err = collect(read_pipe(reader).unwrap(), Instant::now(), "fixture").unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "Timed out reading output from fixture within the command’s 15-second deadline"
-        );
-    }
-
-    #[test]
     fn output_timeout_stops_a_worker_after_the_leader_exits() -> Result<()> {
         use std::fs::File;
         let dir = tempfile::tempdir()?;

@@ -244,13 +244,13 @@ mod tests {
                 json!({"id":1,"path":"a","position":2,"pull_request_review_id":7,"created_at":"invalid"}),
             ),
             comment(
-                json!({"id":2,"path":"a","position":2,"pull_request_review_id":7,"created_at":"2026-01-02T00:00:00Z"}),
-            ),
-            comment(
                 json!({"id":4,"path":"a","position":2,"pull_request_review_id":7,"created_at":"2026-01-01T00:00:00Z"}),
             ),
             comment(
                 json!({"id":3,"path":"a","position":0,"original_position":0,"extra_lines_count":2,"pull_request_review_id":7,"created_at":"2026-01-01T00:00:00Z","resolver":{"login":"maintainer"}}),
+            ),
+            comment(
+                json!({"id":2,"path":"a","position":2,"pull_request_review_id":7,"created_at":"2026-01-02T00:00:00Z"}),
             ),
         ];
         assert_eq!(resolver(&all, &all[0]).unwrap().author(), "maintainer");
@@ -340,7 +340,7 @@ mod tests {
             comment(json!({"id":2,"path":"a","position":20})),
             comment(json!({"id":3,"pull_request_review_id":7})),
         ];
-        assert!(siblings(&all, &all[0]).is_none());
+        assert!(siblings(&all[..2], &all[0]).is_none());
         assert!(siblings(&all, &all[1]).is_none());
         assert!(siblings(&all[2..], &all[0]).is_none());
     }
