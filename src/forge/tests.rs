@@ -189,13 +189,16 @@ fn complete_passes_cross_empty_review_pages_and_keep_drafts_unactionable() -> Re
     assert_eq!(wire["issueComments"]["records"][2]["kind"], "finding");
     assert_eq!(wire["issueComments"]["records"][3]["status"], "dismissed");
     assert_eq!(wire["conversations"][0]["comments"][2]["replyTo"], 201);
+    let diagnostics = wire["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 2);
     assert_eq!(
-        wire["diagnostics"],
-        json!([
-            "review 12: cannot determine status because html_url has no usable #issuecomment- ID",
-            "reviews: X-Total-Count 6 vs 3 distinct visible — a gap of 3 may reflect other users' unpublished drafts"
-        ])
+        diagnostics[0],
+        "review 12: cannot determine status because html_url has no usable #issuecomment- ID"
     );
+    let gap = diagnostics[1].as_str().unwrap();
+    assert!(gap.contains("X-Total-Count (6)"), "{gap}");
+    assert!(gap.contains("distinct visible reviews (3)"), "{gap}");
+    assert!(gap.contains("unpublished drafts"), "{gap}");
     let summary: Value = serde_json::from_str(&display::summary(&snapshot, false, true, false)?)?;
     let mut combined: Value = serde_json::from_str(&display::snapshot(&snapshot, true)?)?;
     assert_eq!(

@@ -73,9 +73,9 @@ pub fn sweep(forge: &Forge, viewer: &str) -> Result<(Comments, Vec<String>)> {
         }
     }
     if count_gap > 0 {
-        diagnostics.push(format!("reviews: X-Total-Count {total_count} vs {distinct_count} distinct visible — a gap of {count_gap} may reflect other users' unpublished drafts"));
+        diagnostics.push(format!("X-Total-Count ({total_count}) exceeds the number of distinct visible reviews ({distinct_count}) by {count_gap}. Other users' unpublished drafts may explain the gap."));
     } else if count_gap < 0 {
-        diagnostics.push(format!("reviews: {distinct_count} distinct visible exceed X-Total-Count {total_count} — the list may have changed during retrieval"));
+        diagnostics.push(format!("The number of distinct visible reviews ({distinct_count}) exceeds X-Total-Count ({total_count}). The list may have changed during retrieval."));
     }
     let issues = forge.issues()?;
     let mut comments = Comments {

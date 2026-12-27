@@ -81,11 +81,7 @@ export PR_FEEDBACK_REPOQ_PATH=/path/to/repoq
 
 ### API Host
 
-`PR_FEEDBACK_FORGEJO_API_HOST` sets the API host for requests and `fgj` login lookup. The default is `code.j4k.dev`:
-
-```bash
-export PR_FEEDBACK_FORGEJO_API_HOST=code.j4k.dev
-```
+`PR_FEEDBACK_FORGEJO_API_HOST` sets the API host for requests and `fgj` login lookup. The default is `code.j4k.dev`.
 
 When you omit `--repo`, `repoq forge --json` must still detect the origin as the [Forge](https://code.j4k.dev/j4k-oss/pr-feedback/src/branch/main/CONTEXT.md#language). With `--repo` and `--pr`, `pr-feedback` skips origin detection and uses the configured host directly.
 
@@ -298,8 +294,9 @@ Native inline replies retain the persisted `<!-- gh-feedback:reply-to:ID -->` ma
 
 ### Reading as another account
 
-`--viewer <login>` reports the pull request as that account settled it, rather than
-as the account `fgj auth user` names:
+By default, item status and responses reflect the reactions and marked replies
+of the account that `fgj auth user` names. Use `--viewer <login>` to choose another account.
+The account need not have reacted or replied.
 
 - The snapshot's `viewer` field is that login.
 - Every item's status counts only the reactions that login added, and the replies

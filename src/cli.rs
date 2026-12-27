@@ -49,8 +49,19 @@ fn command(name: &'static str) -> Command {
 }
 fn read(name: &'static str) -> Command {
     command(name)
-        .arg(value("viewer","login","Report the PR as this account settled it (defaults to the fgj auth user login)"))
-        .after_help("--viewer <login> reads the pull request as that account settled it:\n  - the snapshot's viewer field is that login;\n  - every item's status counts only the reactions that login added, and the\n    replies attached to items are only the ones that login wrote;\n  - unpublished drafts are still the token owner's, the only ones Forgejo returns.\nIt only reads: commands that write do not take it, and act as the token owner.")
+        .arg(value(
+            "viewer",
+            "login",
+            "Use this account's reactions and marked replies (default: the login from fgj auth user)",
+        ))
+        .after_help(
+            "How --viewer <login> affects feedback:
+  - The snapshot's viewer field shows this login.
+  - Only this account's reactions count toward an item's status.
+  - Only this account's marked replies can appear as responses to items.
+  - Forgejo still returns only the token owner's unpublished drafts.
+Commands that write do not accept --viewer. They act as the token owner.",
+        )
 }
 fn item(name: &'static str) -> Command {
     command(name).arg(Arg::new("id").required(true).help("The feedback item ID"))
@@ -121,7 +132,15 @@ fn action(verb: Verb) -> Command {
 fn program() -> Command {
     let json = flag("json", 'j', "Output as JSON");
     Command::new("pr-feedback").about(env!("CARGO_PKG_DESCRIPTION")).version(env!("CARGO_PKG_VERSION"))
-        .before_help("Requires: fgj logged in to the configured Forgejo API host (default code.j4k.dev); git and repoq unless both --repo and --pr are given\nOverride paths: PR_FEEDBACK_GIT_PATH, PR_FEEDBACK_FGJ_PATH, PR_FEEDBACK_REPOQ_PATH\nForgejo API host: PR_FEEDBACK_FORGEJO_API_HOST")
+        .before_help(format!(
+            "Log in with fgj on the configured Forgejo API host (default: {}).
+Install Git and repoq unless you pass both --repo and --pr.
+Configure separate review-service credentials for dismiss and reopen, even for
+dry runs. The review command also needs them when the PR's summary report
+names a review. See https://code.j4k.dev/j4k-oss/pr-feedback#service-credentials
+Override paths: PR_FEEDBACK_GIT_PATH, PR_FEEDBACK_FGJ_PATH, PR_FEEDBACK_REPOQ_PATH
+Forgejo API host: PR_FEEDBACK_FORGEJO_API_HOST", tools::HOST
+        ))
         .after_help(r#"Independent command examples:
   $ pr-feedback summary
   $ pr-feedback summary --porcelain
