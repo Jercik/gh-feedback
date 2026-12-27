@@ -268,23 +268,27 @@ pub fn checkout() -> Result<String> {
     git(&["remote", "get-url", "origin"]).context("Cannot check the Git remote 'origin'")?;
     let (text, stderr) = run("repoq", &["forge", "--json"])?;
     let slug = detect(&text, &stderr)?;
-    for key in ["user.name", "user.email"] {
-        let missing = || format!("Error: Git {key} must be configured.");
-        let value = git(&["config", key]).map_err(|error| {
-            if error
-                .downcast_ref::<CommandFailure>()
-                .is_some_and(|failure| {
-                    failure.status.code() == Some(1) && failure.diagnostic.is_empty()
-                })
-            {
-                error.context(missing())
-            } else {
-                error.context(format!("Cannot check Git {key}"))
-            }
-        })?;
-        ensure!(!value.is_empty(), missing());
-    }
+    require_git_config("user.name")?;
+    require_git_config("user.email")?;
     Ok(slug)
+}
+
+fn require_git_config(key: &str) -> Result<()> {
+    let missing = || format!("Error: Git {key} must be configured.");
+    let value = git(&["config", key]).map_err(|error| {
+        if error
+            .downcast_ref::<CommandFailure>()
+            .is_some_and(|failure| {
+                failure.status.code() == Some(1) && failure.diagnostic.is_empty()
+            })
+        {
+            error.context(missing())
+        } else {
+            error.context(format!("Cannot check Git {key}"))
+        }
+    })?;
+    ensure!(!value.is_empty(), missing());
+    Ok(())
 }
 pub fn branch() -> Result<String> {
     let branch = git(&["rev-parse", "--symbolic-full-name", "HEAD"])?;

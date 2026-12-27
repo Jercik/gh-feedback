@@ -71,15 +71,25 @@ fn unsupported(message: &str) -> Option<String> {
 }
 pub(super) const PRESERVED: &str =
     "conversation resolution belongs to another user and was preserved";
-const UNKNOWN: &str =
-    "conversation resolution was not attempted because its native grouping could not be determined";
-static IGNORED: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "acting on a finding from {} does not resolve its conversation",
-        User::IGNORED_LOGIN
-    )
-});
-const DEFERRED: &str = "conversation resolution deferred until its other findings settle";
+
+enum SkipReason {
+    Preserved,
+    UnknownGrouping,
+    IgnoredAuthor,
+    UnsettledSiblings,
+}
+
+impl std::fmt::Display for SkipReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Preserved => f.write_str(PRESERVED),
+            Self::UnknownGrouping => f.write_str("conversation resolution was not attempted because its native grouping could not be determined"),
+            Self::IgnoredAuthor => write!(f, "acting on a finding from {} does not resolve its conversation", User::IGNORED_LOGIN),
+            Self::UnsettledSiblings => f.write_str("conversation resolution deferred until its other findings settle"),
+        }
+    }
+}
+
 pub(super) fn preview() -> String {
     let ignored = User::IGNORED_LOGIN;
     let statuses = Status::SETTLED.map(Status::as_str).join(", ");
@@ -98,7 +108,7 @@ pub(super) fn recovery(outcome: Status) -> &'static str {
 
 enum Plan {
     Keep,
-    Skip(&'static str),
+    Skip(SkipReason),
     Resolve,
     Unresolve,
 }
@@ -108,7 +118,7 @@ fn plan(forge: &Forge, id: u64, outcome: Status) -> Result<Plan> {
     let target = all.iter().find(|c| c.id == id);
     let Some(target) = target else {
         if outcome.settled() {
-            return Ok(Plan::Skip(UNKNOWN));
+            return Ok(Plan::Skip(SkipReason::UnknownGrouping));
         }
         let reason = format!("could not find inline comment #{id} while checking its resolution");
         if outcome == Status::InProgress {
@@ -116,31 +126,40 @@ fn plan(forge: &Forge, id: u64, outcome: Status) -> Result<Plan> {
         }
         bail!(reason);
     };
-    let owner = resolver(&all, target);
     if !outcome.settled() {
-        return Ok(match owner {
+        return Ok(match resolver(&all, target) {
             None => Plan::Keep,
             Some(user) if user.login.as_deref() == Some(forge.viewer()?) => Plan::Unresolve,
-            Some(_) => Plan::Skip(PRESERVED),
+            Some(_) => Plan::Skip(SkipReason::Preserved),
         });
     }
-    if owner.is_some() {
+    settlement_plan(&all, target, |sibling| {
+        Ok(ViewerState::for_viewer(
+            forge.reactions_or_empty_on_404(sibling.id)?,
+            forge.viewer()?,
+            sibling.service_finding.is_some(),
+        )
+        .status)
+    })
+}
+
+fn settlement_plan(
+    all: &[Inline],
+    target: &Inline,
+    status: impl Fn(&Inline) -> Result<Status>,
+) -> Result<Plan> {
+    if resolver(all, target).is_some() {
         return Ok(Plan::Keep);
     }
     if target.user.ignored() {
-        return Ok(Plan::Skip(&IGNORED));
+        return Ok(Plan::Skip(SkipReason::IgnoredAuthor));
     }
-    let Some(others) = siblings(&all, target) else {
-        return Ok(Plan::Skip(UNKNOWN));
+    let Some(others) = siblings(all, target) else {
+        return Ok(Plan::Skip(SkipReason::UnknownGrouping));
     };
-    for c in others {
-        let state = ViewerState::for_viewer(
-            forge.reactions_or_empty_on_404(c.id)?,
-            forge.viewer()?,
-            c.service_finding.is_some(),
-        );
-        if !state.status.settled() {
-            return Ok(Plan::Skip(DEFERRED));
+    for sibling in others {
+        if !status(sibling)?.settled() {
+            return Ok(Plan::Skip(SkipReason::UnsettledSiblings));
         }
     }
     Ok(Plan::Resolve)
@@ -168,7 +187,7 @@ pub(super) fn complete(forge: &Forge, id: u64, outcome: Status) -> Result<()> {
 }
 
 enum Skipped {
-    Policy(&'static str),
+    Policy(SkipReason),
     Unsupported(String),
 }
 
@@ -244,13 +263,16 @@ mod tests {
                 json!({"id":1,"path":"a","position":2,"pull_request_review_id":7,"created_at":"invalid"}),
             ),
             comment(
-                json!({"id":4,"path":"a","position":2,"pull_request_review_id":7,"created_at":"2026-01-01T00:00:00Z"}),
+                json!({"id":4,"path":"a","position":2,"pull_request_review_id":7,"created_at":"2026-01-01T00:00:00Z","resolver":{"login":"first"}}),
             ),
             comment(
                 json!({"id":3,"path":"a","position":0,"original_position":0,"extra_lines_count":2,"pull_request_review_id":7,"created_at":"2026-01-01T00:00:00Z","resolver":{"login":"maintainer"}}),
             ),
             comment(
-                json!({"id":2,"path":"a","position":2,"pull_request_review_id":7,"created_at":"2026-01-02T00:00:00Z"}),
+                json!({"id":5,"path":"a","position":2,"pull_request_review_id":7,"created_at":"2026-01-01T00:00:00Z","resolver":{"login":"last-tied"}}),
+            ),
+            comment(
+                json!({"id":2,"path":"a","position":2,"pull_request_review_id":7,"created_at":"2026-01-02T00:00:00Z","resolver":{"login":"later"}}),
             ),
         ];
         assert_eq!(resolver(&all, &all[0]).unwrap().author(), "maintainer");
@@ -281,54 +303,40 @@ mod tests {
         assert_eq!(ids, [2]);
     }
     #[test]
-    fn resolution_waits_for_unsettled_siblings_but_not_ignored_ones_and_skips_unknown_grouping()
-    -> Result<()> {
-        use httpmock::prelude::*;
-        let server = MockServer::start();
-        server.mock(|when, then| {
-            when.method(GET).path("/api/v1/settings/api");
-            then.json_body(json!({"max_response_items":100}));
-        });
-        server.mock(|when, then| {
-            when.method(GET)
-                .path("/api/v1/repos/owner/repo/pulls/7/reviews");
-            then.header("X-Total-Count", "1")
-                .json_body(json!([{"id":7,"state":"COMMENT"}]));
-        });
-        server.mock(|when,then|{
-            when.method(GET).path("/api/v1/repos/owner/repo/pulls/7/reviews/7/comments");
-            then.json_body(json!([
-                {"id":1,"path":"a","position":20,"pull_request_review_id":7},
-                {"id":2,"path":"a","position":20,"pull_request_review_id":7},
-                {"id":3,"path":"a","position":20,"pull_request_review_id":7,"user":{"login":"vercel"}},
-                {"id":4,"path":"b","pull_request_review_id":7}
-            ]));
-        });
-        server.mock(|when, then| {
-            when.method(GET)
-                .path("/api/v1/repos/owner/repo/issues/comments/1/reactions");
-            then.json_body(json!([]));
-        });
-        server.mock(|when, then| {
-            when.method(GET)
-                .path("/api/v1/repos/owner/repo/issues/comments/2/reactions");
-            then.json_body(json!([{"content":"+1","user":{"login":"maintainer"}}]));
-        });
-        let forge = crate::forge::fixture(&server);
+    fn resolution_depends_on_non_ignored_siblings_in_the_same_conversation() -> Result<()> {
+        let all = [
+            comment(json!({"id":1,"path":"a","position":20,"pull_request_review_id":7})),
+            comment(json!({"id":2,"path":"a","position":20,"pull_request_review_id":7})),
+            comment(
+                json!({"id":3,"path":"a","position":20,"pull_request_review_id":7,"user":{"login":"vercel"}}),
+            ),
+            comment(json!({"id":4,"path":"b","pull_request_review_id":7})),
+        ];
+        let status = |sibling: &Inline| match sibling.id {
+            1 => Ok(Status::Pending),
+            2 => Ok(Status::Agreed),
+            id => panic!("unexpected status request for #{id}"),
+        };
         assert!(matches!(
-            plan(&forge, 2, Status::Agreed)?,
-            Plan::Skip("conversation resolution deferred until its other findings settle")
-        ));
-        assert!(matches!(plan(&forge, 1, Status::Agreed)?, Plan::Resolve));
-        assert!(matches!(
-            plan(&forge, 3, Status::Acknowledged)?,
-            Plan::Skip("acting on a finding from vercel does not resolve its conversation")
+            settlement_plan(&all, &all[1], status)?,
+            Plan::Skip(SkipReason::UnsettledSiblings)
         ));
         assert!(matches!(
-            plan(&forge, 4, Status::Agreed)?,
-            Plan::Skip(
-                "conversation resolution was not attempted because its native grouping could not be determined"
-            )
+            settlement_plan(&all, &all[0], status)?,
+            Plan::Resolve
+        ));
+        let Plan::Skip(reason @ SkipReason::IgnoredAuthor) =
+            settlement_plan(&all, &all[2], status)?
+        else {
+            panic!("an ignored author cannot trigger resolution")
+        };
+        assert_eq!(
+            reason.to_string(),
+            "acting on a finding from vercel does not resolve its conversation"
+        );
+        assert!(matches!(
+            settlement_plan(&all, &all[3], status)?,
+            Plan::Skip(SkipReason::UnknownGrouping)
         ));
         Ok(())
     }
