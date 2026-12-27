@@ -6,7 +6,7 @@ use crate::{
     },
 };
 use anyhow::Result;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 fn conversations(comments: Vec<Inline>) -> Vec<Conversation> {
     let mut groups = HashMap::new();
@@ -52,20 +52,13 @@ fn conversations(comments: Vec<Inline>) -> Vec<Conversation> {
 pub fn sweep(forge: &Forge, viewer: &str) -> Result<(Comments, Vec<String>)> {
     let mut diagnostics = Vec::new();
     let (total_count, records) = forge.reviews()?;
-    let records: BTreeMap<_, _> = records.into_iter().map(|r| (r.id, r)).collect();
     let distinct_count = records.len();
     let count_gap = total_count as i64 - distinct_count as i64;
-    let mut published = Vec::new();
-    let mut unpublished = Vec::new();
-    for r in records.values() {
-        let inline = forge.inline(r, viewer)?;
-        if r.unpublished {
-            unpublished.extend(inline);
-        } else {
-            published.extend(inline);
-            if r.backing_comment_id.is_none() {
-                diagnostics.push(format!("review {}: html_url carries no #issuecomment anchor, so its status is underivable",r.id));
-            }
+    let published = forge.published(&records, viewer)?;
+    let unpublished = forge.inline(records.iter().filter(|r| r.unpublished), viewer)?;
+    for r in &records {
+        if !r.unpublished && r.backing_comment_id.is_none() {
+            diagnostics.push(format!("review {}: cannot determine status because html_url has no usable #issuecomment- ID",r.id));
         }
     }
     let ids: HashSet<_> = published.iter().map(|c| c.id).collect();
@@ -74,7 +67,7 @@ pub fn sweep(forge: &Forge, viewer: &str) -> Result<(Comments, Vec<String>)> {
             && !ids.contains(&parent)
         {
             diagnostics.push(format!(
-                "reply {} references comment {parent}, which this sweep did not return",
+                "reply {} references comment {parent}, which was absent from the published inline comments in this sweep",
                 c.id
             ));
         }
@@ -82,16 +75,15 @@ pub fn sweep(forge: &Forge, viewer: &str) -> Result<(Comments, Vec<String>)> {
     if count_gap > 0 {
         diagnostics.push(format!("reviews: X-Total-Count {total_count} vs {distinct_count} distinct visible — a gap of {count_gap} may reflect other users' unpublished drafts"));
     } else if count_gap < 0 {
-        diagnostics.push(format!("reviews: {distinct_count} distinct visible exceed X-Total-Count {total_count} — the list moved mid-fetch"));
+        diagnostics.push(format!("reviews: {distinct_count} distinct visible exceed X-Total-Count {total_count} — the list may have changed during retrieval"));
     }
-    unpublished.sort_by_key(|c| c.id);
-    let issues = forge.counted_issues()?;
+    let issues = forge.issues()?;
     let mut comments = Comments {
         reviews: Reviews {
             total_count,
             distinct_count,
             count_gap,
-            records: records.into_values().collect(),
+            records,
         },
         issue_comments: Issues {
             total_count: issues.len() as u64,
@@ -107,7 +99,7 @@ fn pass(forge: &Forge, viewer: &str, pass: usize) -> Result<(Pull, Comments, Vec
     let pull = forge.pull()?;
     let (mut comments, diagnostics) = sweep(forge, viewer)?;
     verbose!(
-        "pass {pass}: reviews complete (X-Total-Count {})",
+        "pass {pass} finished fetching reviews (X-Total-Count {})",
         comments.reviews.total_count
     );
     let finding = |id, dismissible: bool| -> Result<FindingState> {
@@ -133,7 +125,7 @@ fn pass(forge: &Forge, viewer: &str, pass: usize) -> Result<(Pull, Comments, Vec
         }
     }
     verbose!(
-        "pass {pass}: {} reviews ({} unpublished), {} inline comments in {} conversations, {} issue comments",
+        "pass {pass}: {} reviews ({} unpublished), {} published inline comments in {} conversations, {} issue comments",
         comments.reviews.distinct_count,
         comments
             .reviews

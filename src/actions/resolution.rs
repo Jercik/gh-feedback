@@ -90,19 +90,29 @@ impl std::fmt::Display for SkipReason {
     }
 }
 
-pub(super) fn preview() -> String {
+fn sibling_requirements() -> String {
     let ignored = User::IGNORED_LOGIN;
     let statuses = Status::SETTLED.map(Status::as_str).join(", ");
     format!(
-        "skips resolution if the target is from {ignored}. Otherwise it tries to resolve the inline conversation, if any, once your status on every other non-{ignored} finding in that conversation is one of: {statuses}. Check stderr for skipped resolution"
+        "the target is not from {ignored} and your status on every other non-{ignored} finding in that conversation is one of: {statuses}"
     )
 }
 
-pub(super) fn recovery(outcome: Status) -> &'static str {
+pub(super) fn preview() -> String {
+    format!(
+        "tries to resolve the inline conversation only if it is open, the CLI can determine which findings belong to it, {}. Check stderr for skipped resolution",
+        sibling_requirements()
+    )
+}
+
+pub(super) fn recovery(outcome: Status) -> String {
     if outcome.settled() {
-        "Resolve it only if it is open and meets the conditions in the README’s Conversation resolution section."
+        format!(
+            "Resolve the inline conversation only if it is open, you can tell from Forgejo which findings belong to it, {}.",
+            sibling_requirements()
+        )
     } else {
-        "Reopen it only if you are still the resolver."
+        "Reopen the inline conversation only if you are still the resolver.".into()
     }
 }
 
@@ -114,7 +124,7 @@ enum Plan {
 }
 fn plan(forge: &Forge, id: u64, outcome: Status) -> Result<Plan> {
     let (_, reviews) = forge.reviews()?;
-    let all = forge.published(&reviews)?;
+    let all = forge.published(&reviews, forge.viewer()?)?;
     let target = all.iter().find(|c| c.id == id);
     let Some(target) = target else {
         if outcome.settled() {
@@ -197,7 +207,7 @@ pub(super) fn snapshot(slug: &str, pr: u64) -> String {
 
 fn ack_recovery(id: u64, slug: &str, pr: u64) -> String {
     format!(
-        "Warning: Forgejo may already have resolved the conversation for #{id}. Check the resolver and your reactions in '{}' before retrying ack",
+        "Warning: Forgejo may already have resolved the conversation for #{id}. Run '{}'. Before retrying ack, check the resolver and your reactions in a stable snapshot (exit 0).",
         snapshot(slug, pr)
     )
 }

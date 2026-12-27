@@ -48,6 +48,11 @@ impl Status {
             .find(|(status, _)| *status == self)
             .map(|(_, name)| *name)
     }
+    pub fn other_reactions(self) -> impl Iterator<Item = &'static str> {
+        Self::REACTIONS
+            .into_iter()
+            .filter_map(move |(status, reaction)| (status != self).then_some(reaction))
+    }
     pub fn owns_reaction(name: &str) -> bool {
         Self::REACTIONS
             .iter()
@@ -78,14 +83,68 @@ pub fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(
 ) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
-pub struct ReplyRef {
-    pub id: u64,
-    pub url: Option<String>,
+pub const MAX_SAFE: u64 = 9_007_199_254_740_991;
+
+#[derive(Clone, Copy)]
+pub struct ActionId(u64);
+
+impl ActionId {
+    pub fn new(id: u64) -> Option<Self> {
+        (1..=MAX_SAFE).contains(&id).then_some(Self(id))
+    }
+
+    pub fn get(self) -> u64 {
+        self.0
+    }
+
+    pub fn expected() -> String {
+        format!("expected 1..={MAX_SAFE}")
+    }
 }
 
+pub struct ReplyRef {
+    id: ActionId,
+    url: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct InvalidReply {
+    id: Option<u64>,
+    url: Option<String>,
+}
+
+impl std::fmt::Display for InvalidReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.id {
+            None => write!(f, "missing or invalid reply ID"),
+            Some(id) => write!(f, "invalid reply ID {id}"),
+        }?;
+        write!(f, " ({})", ActionId::expected())?;
+        if let Some(url) = &self.url {
+            write!(f, " at {url}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for InvalidReply {}
+
 impl ReplyRef {
+    pub fn new(id: impl Into<Option<u64>>, url: Option<String>) -> Result<Self, InvalidReply> {
+        let url = url.filter(|url| !url.trim().is_empty());
+        let id = id.into();
+        match id.and_then(ActionId::new) {
+            Some(id) => Ok(Self { id, url }),
+            None => Err(InvalidReply { id, url }),
+        }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id.get()
+    }
+
     pub fn url(&self) -> Option<&str> {
-        self.url.as_deref().filter(|url| !url.trim().is_empty())
+        self.url.as_deref()
     }
 }
 
@@ -418,6 +477,8 @@ impl Review {
             .map(|(_, n)| n)
             .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
             .and_then(|n| n.parse().ok())
+            .and_then(ActionId::new)
+            .map(ActionId::get)
     }
 }
 
@@ -520,16 +581,28 @@ impl Inline {
         )
     }
 }
-pub fn inline_roots<'a>(comments: impl Iterator<Item = &'a Inline>, ids: &mut HashMap<u64, u64>) {
-    let mut sorted: Vec<_> = comments.collect();
-    sorted.sort_by_key(|c| c.id);
-    for c in sorted {
-        if c.kind == Kind::Finding {
-            ids.insert(c.id, c.id);
-        } else if let Some(root) = c.reply_to.and_then(|id| ids.get(&id).copied()) {
-            ids.insert(c.id, root);
+pub fn inline_roots<'a>(comments: impl Iterator<Item = &'a Inline>) -> HashMap<u64, u64> {
+    let mut ids = HashMap::new();
+    let mut children = HashMap::<u64, Vec<u64>>::new();
+    for comment in comments {
+        if comment.kind == Kind::Finding {
+            ids.insert(comment.id, comment.id);
+        } else if let Some(parent) = comment.reply_to {
+            children.entry(parent).or_default().push(comment.id);
         }
     }
+    let mut pending: Vec<_> = ids.keys().map(|&id| (id, id)).collect();
+    while let Some((parent, root)) = pending.pop() {
+        if let Some(replies) = children.remove(&parent) {
+            for id in replies {
+                if let std::collections::hash_map::Entry::Vacant(slot) = ids.entry(id) {
+                    slot.insert(root);
+                    pending.push((id, root));
+                }
+            }
+        }
+    }
+    ids
 }
 impl Issue {
     pub fn reply_marker(&self, viewer: &str) -> Option<u64> {
@@ -543,17 +616,14 @@ impl Issue {
 
 impl Comments {
     fn review_ids(&self) -> HashMap<u64, u64> {
-        let mut ids = self
-            .reviews
-            .records
-            .iter()
-            .filter(|r| r.is_item())
-            .filter_map(|r| r.backing_comment_id)
-            .map(|id| (id, id))
-            .collect();
-        inline_roots(
-            self.conversations.iter().flat_map(|group| &group.comments),
-            &mut ids,
+        let mut ids = inline_roots(self.conversations.iter().flat_map(|group| &group.comments));
+        ids.extend(
+            self.reviews
+                .records
+                .iter()
+                .filter(|r| r.is_item())
+                .filter_map(|r| r.backing_comment_id)
+                .map(|id| (id, id)),
         );
         ids
     }
@@ -626,3 +696,17 @@ impl Comments {
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn published_reviews_only_use_anchors_the_status_commands_accept() {
+    for (id, expected) in [(0, None), (MAX_SAFE, Some(MAX_SAFE)), (MAX_SAFE + 1, None)] {
+        let mut review = Review {
+            state: "COMMENT".into(),
+            body: "Feedback".into(),
+            html_url: Some(format!("url#issuecomment-{id}")),
+            ..Review::default()
+        };
+        review.normalize();
+        assert_eq!(review.backing_comment_id, expected);
+    }
+}

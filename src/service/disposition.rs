@@ -113,7 +113,7 @@ impl Service {
         if let Some(path) = &finding.inline_path {
             ensure!(
                 claim.anchor.path.as_ref() == Some(path),
-                "Error: The finding's claim and path do not belong to its review."
+                "Error: The claim's anchor path is missing or differs from the finding's inline path."
             );
         }
         Ok(claim.disposition.current)
@@ -189,7 +189,7 @@ pub(super) fn reusable(
             Some(limit) => created.is_some_and(|time| time > limit),
             None => true,
         })
-        .max_by_key(|(created, reply)| (*created, reply.id))
+        .max_by_key(|(created, reply)| (*created, reply.id()))
         .map(|(_, reply)| reply)
 }
 
@@ -223,10 +223,7 @@ mod tests {
 
     fn reply(id: u64, text: &str, created_at: &str) -> PriorReply {
         PriorReply {
-            reference: ReplyRef {
-                id,
-                url: Some(format!("https://forge.test/#{id}")),
-            },
+            reference: ReplyRef::new(id, Some(format!("https://forge.test/#{id}"))).unwrap(),
             text: text.into(),
             created_at: Some(created_at.into()),
         }
@@ -239,19 +236,20 @@ mod tests {
             reply(2, "a\r\nb\n", "2026-11-10T11:00:00Z"),
             reply(3, "other", "2026-11-10T12:00:00Z"),
         ];
-        assert_eq!(reusable(replies, "a\nb", None).unwrap().id, 2);
+        assert_eq!(reusable(replies, "a\nb", None).unwrap().id(), 2);
     }
 
     #[test]
     fn prefers_the_larger_id_on_a_millisecond_tie() {
         let replies = vec![
+            reply(6, "Why", "2026-11-10T11:00:00.001900Z"),
             reply(8, "Why", "2026-11-10T11:00:00.001100Z"),
             reply(7, "Why", "2026-11-10T11:00:00.001500Z"),
         ];
         assert_eq!(
             reusable(replies, "Why", Some("2026-11-10T11:00:00Z"))
                 .unwrap()
-                .id,
+                .id(),
             8
         );
     }
@@ -272,7 +270,7 @@ mod tests {
             reply(3, "Why", ""),
             reply(4, "Why", "2026-11-10T10:00:00Z"),
         ];
-        assert_eq!(reusable(replies, "Why", None).unwrap().id, 2);
+        assert_eq!(reusable(replies, "Why", None).unwrap().id(), 2);
     }
 
     #[test]
@@ -289,8 +287,12 @@ mod tests {
 
     #[test]
     fn without_dates_or_a_cutoff_the_larger_id_wins() {
-        let replies = vec![reply(3, "Why", ""), reply(2, "Why", "")];
-        assert_eq!(reusable(replies, "Why", None).unwrap().id, 3);
+        let replies = vec![
+            reply(1, "Why", ""),
+            reply(3, "Why", ""),
+            reply(2, "Why", ""),
+        ];
+        assert_eq!(reusable(replies, "Why", None).unwrap().id(), 3);
     }
 
     #[test]
@@ -389,7 +391,7 @@ mod tests {
         let old = reply(501, "Why", "2026-11-10T10:59:59Z");
         assert!(pending.reusable(vec![old]).is_none());
         let newer = reply(502, "Why", "2026-11-10T11:00:01Z");
-        assert_eq!(pending.reusable(vec![newer]).unwrap().id, 502);
+        assert_eq!(pending.reusable(vec![newer]).unwrap().id(), 502);
         let standalone = Finding {
             inline_path: None,
             ..finding()
@@ -419,7 +421,7 @@ mod tests {
         let wrong_path = api.current(&other).err().unwrap();
         assert_eq!(
             wrong_path.to_string(),
-            "Error: The finding's claim and path do not belong to its review."
+            "Error: The claim's anchor path is missing or differs from the finding's inline path."
         );
         Ok(())
     }
@@ -459,7 +461,7 @@ mod tests {
             }));
         });
         let failure = dismissal_fixture(&server, &finding(), "Not a defect")
-            .record(ReplyRef { id: 501, url: None })
+            .record(ReplyRef::new(501, None).unwrap())
             .err()
             .unwrap();
         let Failure::Recorded { receipt, error } = failure else {

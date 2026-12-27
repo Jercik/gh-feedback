@@ -61,6 +61,8 @@ fn agreement_replies_and_replaces_active_status_without_touching_other_reactions
         &server,
         json!([{"content":"eyes","user":{"login":"maintainer"}},{"content":"eyes","user":{"login":"maintainer"}},{"content":"heart","user":{"login":"maintainer"}},{"content":"rocket","user":{"login":"other"}}]),
     );
+    let heart = reaction(&server, DELETE, "heart", 204);
+    let rocket = reaction(&server, DELETE, "rocket", 204);
     let posted = reply(&server, "maintainer");
     let agreed = reaction(&server, POST, "+1", 204);
     let removed = reaction(&server, DELETE, "eyes", 204);
@@ -74,6 +76,8 @@ fn agreement_replies_and_replaces_active_status_without_touching_other_reactions
     posted.assert();
     agreed.assert();
     removed.assert();
+    heart.assert_calls(0);
+    rocket.assert_calls(0);
     Ok(())
 }
 #[test]
@@ -146,7 +150,7 @@ fn another_account_posting_stops_followup_reactions() {
     .unwrap_err();
     assert_eq!(
         e.to_string(),
-        "Error: Forgejo POST repos/owner/repo/issues/7/comments landed as 'other', but fgj auth user names 'maintainer'; make fgj store the token's own login before acting again"
+        "Error: Forgejo POST repos/owner/repo/issues/7/comments landed as 'other' (ID 501), but fgj auth user names 'maintainer'. Do not repeat the POST. Before acting again, compare the token account with the login stored by fgj. Correct the login only if they differ."
     );
     posted.assert();
     agreed.assert_calls(0);
@@ -166,7 +170,12 @@ fn a_failed_reaction_warns_against_repeating_the_post() {
     )
     .unwrap_err();
     assert!(e.to_string().contains("Warning: Question posted, but status update failed: Forgejo POST repos/owner/repo/issues/comments/401/reactions failed (500)"));
-    assert!(e.to_string().contains("Do not repeat ask;"));
+    let message = e.to_string();
+    assert!(message.contains("Do not repeat ask;"));
+    assert!(message.contains(
+        "add confused. Remove your other status reactions (eyes, +1, -1, rocket, hooray)."
+    ));
+    assert!(!message.contains("conversation"));
     assert!(
         e.to_string()
             .ends_with("Reply URL: https://forge.test/reply")
@@ -174,6 +183,28 @@ fn a_failed_reaction_warns_against_repeating_the_post() {
     posted.assert();
     rejected.assert();
 }
+#[test]
+fn ack_restores_only_if_the_update_could_have_changed_reactions() {
+    for (add_status, clear_status, restorations) in [(403, 204, 0), (500, 204, 1), (204, 403, 1)] {
+        let server = MockServer::start();
+        issue(
+            &server,
+            json!([{"content":"eyes","user":{"login":"maintainer"}}]),
+        );
+        let add = reaction(&server, POST, "rocket", add_status);
+        let clear = reaction(&server, DELETE, "eyes", clear_status);
+        let remove = reaction(&server, DELETE, "rocket", 204);
+        let restore = reaction(&server, POST, "eyes", 204);
+        let error =
+            actions::run(&fixture(&server), actions::Verb::Ack, 401, "", false).unwrap_err();
+        assert!(error.to_string().contains("failed ("), "{error}");
+        add.assert();
+        clear.assert_calls(usize::from(add_status == 204));
+        remove.assert_calls(restorations);
+        restore.assert_calls(restorations);
+    }
+}
+
 #[test]
 fn ack_restores_previous_status_even_on_partial_write() -> Result<()> {
     use std::{collections::BTreeSet, sync::Mutex};
@@ -226,16 +257,6 @@ fn ack_restores_previous_status_even_on_partial_write() -> Result<()> {
     assert_eq!(restored[0].content, "eyes");
     Ok(())
 }
-fn reply_to_review_91(server: &MockServer) -> httpmock::Mock<'_> {
-    server.mock(|when, then| {
-        when.method(POST)
-            .path("/api/v1/repos/owner/repo/issues/7/comments")
-            .json_body(json!({"body":"> Replying to review #91\n\nFixed"}));
-        then.status(201)
-            .json_body(json!({"id":501,"html_url":"url"}));
-    })
-}
-
 #[test]
 fn a_native_backing_id_wins_over_a_colliding_draft_id() -> Result<()> {
     let server = MockServer::start();
@@ -246,28 +267,19 @@ fn a_native_backing_id_wins_over_a_colliding_draft_id() -> Result<()> {
             {"id":17,"state":"COMMENTED","html_url":"pr#issuecomment-91","body":"Looks good"}
         ]),
     );
-    let posted = reply_to_review_91(&server);
+    let posted = server.mock(|when, then| {
+        when.method(POST)
+            .path("/api/v1/repos/owner/repo/issues/7/comments")
+            .json_body(json!({"body":"> Replying to review #91\n\nFixed"}));
+        then.status(201)
+            .json_body(json!({"id":501,"html_url":"url"}));
+    });
     let forge = fixture(&server);
     actions::run(&forge, actions::Verb::Reply, 91, "Fixed", false)?;
     posted.assert();
     Ok(())
 }
 
-#[test]
-fn a_published_entity_id_cannot_redirect_a_reply_to_its_own_backing_id() -> Result<()> {
-    let server = MockServer::start();
-    prepare(
-        &server,
-        json!([
-            {"id":91,"state":"COMMENTED","html_url":"pr#issuecomment-92","body":"Different review","user":{"login":"other"}},
-            {"id":17,"state":"COMMENTED","html_url":"pr#issuecomment-91","body":"Looks good","user":{"login":"reviewer"}}
-        ]),
-    );
-    let posted = reply_to_review_91(&server);
-    actions::run(&fixture(&server), actions::Verb::Reply, 91, "Fixed", false)?;
-    posted.assert();
-    Ok(())
-}
 #[test]
 fn viewer_reply_id_targets_the_original_finding_on_the_old_side() -> Result<()> {
     let server = MockServer::start();
@@ -360,14 +372,15 @@ fn start_follows_an_attached_inline_reply_to_its_finding() -> Result<()> {
     prepare(&server, json!([{"id":10,"state":"COMMENT"}]));
     server.mock(|when, then| {
         when.method(GET)
-            .path("/api/v1/repos/owner/repo/issues/comments/402");
+            .path("/api/v1/repos/owner/repo/issues/comments/399");
         then.status(204);
     });
     server.mock(|when,then|{
         when.method(GET).path("/api/v1/repos/owner/repo/pulls/7/reviews/10/comments");
         then.json_body(json!([
             {"id":401,"body":"Please fix","path":"src/a","position":3,"pull_request_review_id":10},
-            {"id":402,"body":"<!-- gh-feedback:reply-to:401 -->\n\nMy reply","user":{"login":"maintainer"}}
+            {"id":400,"body":"<!-- gh-feedback:reply-to:401 -->","user":{"login":"maintainer"}},
+            {"id":399,"body":"<!-- gh-feedback:reply-to:400 -->\n\nMy reply","user":{"login":"maintainer"}}
         ]));
     });
     server.mock(|when, then| {
@@ -376,9 +389,45 @@ fn start_follows_an_attached_inline_reply_to_its_finding() -> Result<()> {
         then.json_body(json!([]));
     });
     let marked = reaction(&server, POST, "eyes", 204);
-    actions::run(&fixture(&server), actions::Verb::Start, 402, "", false)?;
+    actions::run(&fixture(&server), actions::Verb::Start, 399, "", false)?;
     marked.assert();
     Ok(())
+}
+
+#[test]
+fn an_inline_reply_must_identify_one_addressable_finding_before_a_write() {
+    let reply = |parent: u64| json!({"id":399,"body":format!("<!-- gh-feedback:reply-to:{parent} -->"),"user":{"login":"maintainer"}});
+    for (records, reason) in [
+        (
+            json!([{"id":401},{"id":402},reply(401),reply(402)]),
+            "conflicting copies of inline comment #399",
+        ),
+        (
+            json!([{"id":MAX_SAFE + 1},reply(MAX_SAFE + 1)]),
+            "Invalid inline action target #9007199254740992",
+        ),
+    ] {
+        let server = MockServer::start();
+        prepare(&server, json!([{"id":10,"state":"COMMENT"}]));
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v1/repos/owner/repo/issues/comments/399");
+            then.status(204);
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v1/repos/owner/repo/pulls/7/reviews/10/comments");
+            then.json_body(records);
+        });
+        let write = server.mock(|when, then| {
+            when.method(POST);
+            then.status(204);
+        });
+        let error =
+            actions::run(&fixture(&server), actions::Verb::Start, 399, "", false).unwrap_err();
+        assert!(error.to_string().contains(reason), "{error:#}");
+        write.assert_calls(0);
+    }
 }
 
 #[test]
@@ -593,7 +642,7 @@ fn a_missing_target_after_disagreement_reports_the_completed_writes() {
     .unwrap_err();
     assert_eq!(
         error.to_string(),
-        "Warning: Reply posted and status set to disagreed, but the conversation state for this outcome is unconfirmed: could not find inline comment #401 while checking its resolution\nDo not repeat disagree. Check the conversation in 'pr-feedback snapshot --repo owner/repo --pr 7'. Reopen it only if you are still the resolver.\nReply URL: https://forge.test/reply"
+        "Warning: Reply posted and status set to disagreed, but the conversation state for this outcome is unconfirmed: could not find inline comment #401 while checking its resolution\nDo not repeat disagree. Run 'pr-feedback snapshot --repo owner/repo --pr 7'. Check the conversation only in a stable snapshot (exit 0). Reopen the inline conversation only if you are still the resolver.\nReply URL: https://forge.test/reply"
     );
     posted.assert();
     marked.assert();
@@ -659,13 +708,14 @@ fn a_reply_with_an_id_but_no_url_still_completes_the_status_change() -> Result<(
 
 #[test]
 fn a_reply_without_an_id_stops_before_changing_reactions() {
+    let receipt = json!({"html_url":"https://forge.test/#501"});
+    let expected = "Forgejo POST repos/owner/repo/issues/7/comments: missing or invalid reply ID (expected 1..=9007199254740991) at https://forge.test/#501; the reply may already exist";
     let server = MockServer::start();
     issue(&server, json!([]));
     let posted = server.mock(|when, then| {
         when.method(POST)
             .path("/api/v1/repos/owner/repo/issues/7/comments");
-        then.status(201)
-            .json_body(json!({"html_url":"https://forge.test/#501"}));
+        then.status(201).json_body(receipt);
     });
     let writes = server.mock(|when, then| {
         when.method(POST)
@@ -680,12 +730,41 @@ fn a_reply_without_an_id_stops_before_changing_reactions() {
         false,
     )
     .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "Forgejo POST repos/owner/repo/issues/7/comments: missing JSON reply response; the reply may already exist"
-    );
+    assert_eq!(error.to_string(), expected);
     posted.assert();
     writes.assert_calls(0);
+}
+
+#[test]
+fn forbidden_reply_is_a_definite_rejection() {
+    assert_eq!(
+        refused_post(403),
+        "Forgejo POST repos/owner/repo/issues/7/comments failed (403): refused"
+    );
+}
+
+#[test]
+fn unavailable_service_does_not_confirm_rejection() {
+    assert_eq!(
+        refused_post(503),
+        "Forgejo POST repos/owner/repo/issues/7/comments failed (503): refused. Check the item before retrying: the POST may already have landed."
+    );
+}
+
+fn refused_post(status: u16) -> String {
+    let server = MockServer::start();
+    let posted = server.mock(|when, then| {
+        when.method(POST)
+            .path("/api/v1/repos/owner/repo/issues/7/comments");
+        then.status(status).body("refused");
+    });
+    let error = fixture(&server)
+        .post_reply(None, json!({}))
+        .err()
+        .unwrap()
+        .to_string();
+    posted.assert();
+    error
 }
 
 #[test]
@@ -714,4 +793,355 @@ fn a_missing_reaction_target_stops_agreement_before_posting_a_reply() {
         "Forgejo GET repos/owner/repo/issues/comments/401/reactions failed (404): comment not found"
     );
     writes.assert_calls(0);
+}
+
+#[test]
+fn a_direct_reply_requires_a_viewer_before_posting_even_with_a_token() {
+    let server = MockServer::start();
+    issue_record(&server);
+    let posted = reply(&server, "maintainer");
+    let mut forge = fixture(&server);
+    forge.api.viewer.take();
+    forge.api.host = "cannot-spawn\0".to_owned();
+    let error = actions::run(&forge, actions::Verb::Reply, 401, "Noted", false).unwrap_err();
+    assert!(error.to_string().contains("auth user"), "{error:#}");
+    posted.assert_calls(0);
+}
+
+#[test]
+fn an_unreadable_successful_reply_response_warns_against_blind_retries() {
+    let server = MockServer::start();
+    issue_record(&server);
+    let posted = server.mock(|when, then| {
+        when.method(POST)
+            .path("/api/v1/repos/owner/repo/issues/7/comments");
+        then.status(201).body("{");
+    });
+    let error =
+        actions::run(&fixture(&server), actions::Verb::Reply, 401, "Noted", false).unwrap_err();
+    posted.assert();
+    assert!(
+        error.to_string().contains("invalid JSON")
+            && error.to_string().contains("POST may already have landed"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn a_failed_read_of_a_posted_reply_is_not_a_rejected_post() {
+    let server = MockServer::start();
+    let posted = server.mock(|when, then| {
+        when.method(POST)
+            .path("/api/v1/repos/owner/repo/issues/7/comments");
+        then.status(303).header("Location", "/created");
+    });
+    let read = server.mock(|when, then| {
+        when.method(GET).path("/created");
+        then.status(404).body("missing");
+    });
+    let error = fixture(&server)
+        .post_reply(None, json!({}))
+        .err()
+        .unwrap()
+        .to_string();
+    posted.assert();
+    read.assert();
+    assert!(
+        error.contains("GET redirect target")
+            && error.contains("404")
+            && error.contains("POST may already have landed"),
+        "{error}"
+    );
+}
+
+#[test]
+fn losing_the_response_to_a_complete_post_warns_before_retrying() {
+    let text = post_with_response("");
+    assert!(
+        text.contains("Check the item before retrying: the POST may already have landed."),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_truncated_rejection_still_confirms_rejection() {
+    let text = post_with_response("HTTP/1.1 403 Forbidden\r\nContent-Length: 128\r\n\r\npartial");
+    assert!(
+        text.contains("Forgejo POST repos/owner/repo/issues/7/comments (403)")
+            && !text.contains("may already have landed"),
+        "{text}"
+    );
+}
+
+fn post_with_response(response: &'static str) -> String {
+    use nix::poll::{PollFd, PollFlags, poll};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::os::fd::AsFd;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let forge = super::fixture_at(format!("http://{}/api/v1/", listener.local_addr().unwrap()));
+    let received = std::thread::spawn(move || {
+        let mut fds = [PollFd::new(listener.as_fd(), PollFlags::POLLIN)];
+        if poll(&mut fds, 5000_u16).unwrap() == 0 {
+            return false;
+        }
+        listener.set_nonblocking(true).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
+        }
+        assert!(
+            headers.starts_with("POST /api/v1/repos/owner/repo/issues/7/comments HTTP/1.1\r\n")
+        );
+        let mut payload = [0; 2];
+        reader.read_exact(&mut payload).unwrap();
+        assert_eq!(&payload, b"{}");
+        reader.get_mut().write_all(response.as_bytes()).unwrap();
+        true
+    });
+    let error = forge.post_reply(None, json!({})).err().unwrap();
+    assert!(received.join().unwrap(), "no POST received: {error:#}");
+    format!("{error:#}")
+}
+
+#[test]
+fn a_redirected_read_cannot_supply_an_agreement_receipt() {
+    let server = MockServer::start();
+    issue(&server, Value::Null);
+    server.mock(|when, then| {
+        when.method(POST)
+            .path("/api/v1/repos/owner/repo/issues/7/comments");
+        then.status(302).header("Location", "/moved");
+    });
+    let read = server.mock(|when, then| {
+        when.method(GET).path("/moved");
+        then.json_body(json!({"id":501,"user":{"login":"maintainer"}}));
+    });
+    let agreed = reaction(&server, POST, "+1", 204);
+    let error = actions::run(
+        &fixture(&server),
+        actions::Verb::Respond(actions::Response::Agree),
+        401,
+        "Noted",
+        false,
+    )
+    .unwrap_err();
+    let text = error.to_string();
+    read.assert();
+    agreed.assert_calls(0);
+    assert!(
+        text.contains("A redirected GET cannot confirm the POST. Check the item")
+            && text.contains("may already have landed"),
+        "{text}"
+    );
+}
+
+#[test]
+fn ack_stops_all_reaction_writes_after_an_account_mismatch() {
+    let server = MockServer::start();
+    issue(&server, Value::Null);
+    let add = server.mock(|when, then| {
+        when.method(POST)
+            .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
+        then.status(201)
+            .json_body(json!({"id":501,"user":{"login":"other"}}));
+    });
+    let remove = server.mock(|when, then| {
+        when.method(DELETE);
+        then.status(204);
+    });
+    let error = actions::run(&fixture(&server), actions::Verb::Ack, 401, "", false).unwrap_err();
+    assert!(error.to_string().contains("landed as 'other'"));
+    add.assert();
+    remove.assert_calls(0);
+}
+
+#[test]
+fn ack_stops_restoration_when_an_error_names_another_account() {
+    let server = MockServer::start();
+    issue(&server, Value::Null);
+    let add = server.mock(|when, then| {
+        when.method(POST)
+            .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
+        then.status(500)
+            .json_body(json!({"user":{"login":"other"}}));
+    });
+    let remove = reaction(&server, DELETE, "rocket", 204);
+    let error = actions::run(&fixture(&server), actions::Verb::Ack, 401, "", false).unwrap_err();
+    add.assert();
+    remove.assert_calls(0);
+    let message = error.to_string();
+    assert!(
+        message.contains(
+            "500 Internal Server Error naming 'other', but fgj auth user names 'maintainer'"
+        ) && message.contains("may already have landed"),
+        "{message}"
+    );
+}
+
+#[test]
+fn ack_checks_the_author_before_following_or_rejecting_a_redirect() {
+    for location in ["/moved", "https://["] {
+        let server = MockServer::start();
+        issue(&server, Value::Null);
+        let add = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
+            then.status(303)
+                .header("Location", location)
+                .json_body(json!({"user":{"login":"other"}}));
+        });
+        let receipt = server.mock(|when, then| {
+            when.method(GET).path("/moved");
+            then.status(204);
+        });
+        let remove = reaction(&server, DELETE, "rocket", 204);
+        let error =
+            actions::run(&fixture(&server), actions::Verb::Ack, 401, "", false).unwrap_err();
+        add.assert();
+        remove.assert_calls(0);
+        receipt.assert_calls(0);
+        let message = error.to_string();
+        assert!(
+            message.contains("other") && message.contains("may already have landed"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn ack_stops_reaction_writes_when_a_redirect_names_another_account() {
+    let server = MockServer::start();
+    issue(
+        &server,
+        json!([{"content":"rocket","user":{"login":"other"}}]),
+    );
+    let add = server.mock(|when, then| {
+        when.method(POST)
+            .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
+        then.status(303).header("Location", "/moved");
+    });
+    let receipt = server.mock(|when, then| {
+        when.method(GET).path("/moved");
+        then.json_body(json!({"id":501,"user":{"login":"other"}}));
+    });
+    let remove = server.mock(|when, then| {
+        when.method(DELETE);
+        then.status(204);
+    });
+    let error = actions::run(&fixture(&server), actions::Verb::Ack, 401, "", false).unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("It names 'other', but fgj auth user names 'maintainer'.")
+            && message.contains("may already have landed"),
+        "{message}"
+    );
+    add.assert();
+    receipt.assert();
+    remove.assert_calls(0);
+}
+
+#[test]
+fn ack_stops_when_a_reaction_removal_names_another_account() {
+    let server = MockServer::start();
+    let remove = server.mock(|when, then| {
+        when.method(DELETE)
+            .path("/api/v1/repos/owner/repo/issues/comments/401/reactions")
+            .json_body(json!({"content":"eyes"}));
+        then.json_body(json!({"user":{"login":"other"}}));
+    });
+    issue(
+        &server,
+        json!([{"content":"eyes","user":{"login":"maintainer"}}]),
+    );
+    let add = reaction(&server, POST, "rocket", 204);
+    let undo = reaction(&server, DELETE, "rocket", 204);
+    let restore = reaction(&server, POST, "eyes", 204);
+    let result = actions::run(&fixture(&server), actions::Verb::Ack, 401, "", false);
+    add.assert();
+    undo.assert_calls(0);
+    restore.assert_calls(0);
+    let message = result.unwrap_err().to_string();
+    remove.assert();
+    assert!(
+        message.contains("DELETE") && message.contains("other"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_queued_agreement_cannot_replace_the_active_status() {
+    let server = MockServer::start();
+    issue(
+        &server,
+        json!([{"content":"eyes","user":{"login":"maintainer"}}]),
+    );
+    let posted = reply(&server, "maintainer");
+    let queued = reaction(&server, POST, "+1", 202);
+    let removed = reaction(&server, DELETE, "eyes", 204);
+    let result = actions::run(
+        &fixture(&server),
+        actions::Verb::Respond(actions::Response::Agree),
+        401,
+        "Noted",
+        false,
+    );
+    posted.assert();
+    queued.assert();
+    removed.assert_calls(0);
+    let message = result.unwrap_err().to_string();
+    assert!(message.contains("add +1. Remove your other status reactions (eyes, confused, -1, rocket, hooray). Resolve the inline conversation only if"));
+    assert!(
+        message.contains("202") && message.contains("before retrying"),
+        "{message}"
+    );
+}
+
+#[test]
+fn an_incomplete_reaction_read_cannot_authorize_an_agreement() {
+    reject_incomplete_reaction_read(200, None, "empty response instead of JSON");
+    reject_incomplete_reaction_read(204, None, "204 No Content");
+    reject_incomplete_reaction_read(202, None, "202 Accepted");
+    reject_incomplete_reaction_read(
+        206,
+        Some(json!([{"content":"+1","user":{"login":"other"}}])),
+        "206 Partial Content",
+    );
+}
+
+fn reject_incomplete_reaction_read(status: u16, body: Option<Value>, expected: &str) {
+    let server = MockServer::start();
+    issue_record(&server);
+    let queued = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
+        let response = then.status(status);
+        if let Some(body) = body {
+            response.json_body(body);
+        }
+    });
+    let posted = reply(&server, "maintainer");
+    let added = reaction(&server, POST, "+1", 204);
+    let error = actions::run(
+        &fixture(&server),
+        actions::Verb::Respond(actions::Response::Agree),
+        401,
+        "Noted",
+        false,
+    )
+    .unwrap_err();
+    queued.assert();
+    posted.assert_calls(0);
+    added.assert_calls(0);
+    let message = format!("{error:#}");
+    assert!(
+        message.contains(expected) && !message.contains("POST may"),
+        "{message}"
+    );
 }

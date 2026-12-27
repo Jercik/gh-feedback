@@ -84,14 +84,14 @@ fn a_mismatched_claim_cannot_confirm_the_write() {
         then.status(201).json_body(json!({"disposition":{"id":"D1","claim_id":"other","kind":pending.kind,"rationale":pending.message}}));
     });
     let failure = pending
-        .record(ReplyRef { id: 501, url: None })
+        .record(ReplyRef::new(501, None).unwrap())
         .err()
         .unwrap();
     write.assert_calls(1);
     let Failure::UnverifiedWrite { reply, error } = failure else {
         panic!("a different claim cannot confirm this write")
     };
-    assert_eq!(reply.id, 501);
+    assert_eq!(reply.id(), 501);
     assert_eq!(
         error.to_string(),
         "Review service returned a different disposition than the one sent; the requested disposition is unconfirmed."
@@ -113,7 +113,7 @@ fn a_failed_confirmation_read_keeps_the_recorded_receipt() {
         then.status(503);
     });
     let failure = pending
-        .record(ReplyRef { id: 501, url: None })
+        .record(ReplyRef::new(501, None).unwrap())
         .err()
         .unwrap();
     write.assert_calls(1);
@@ -126,7 +126,7 @@ fn a_failed_confirmation_read_keeps_the_recorded_receipt() {
         panic!("expected receipt for the write")
     };
     assert_eq!(id, "D1");
-    assert_eq!(reply.id, 501);
+    assert_eq!(reply.id(), 501);
 }
 
 #[test]

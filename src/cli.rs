@@ -76,7 +76,7 @@ fn message(verb: Verb) -> Option<(&'static str, &'static str)> {
 
 fn action(verb: Verb) -> Command {
     let about = match verb {
-        Verb::Start => format!("Mark work in progress ({})", actions::START),
+        Verb::Start => format!("Mark work in progress ({})", actions::start_preview()),
         Verb::Respond(response) => {
             let purpose = match response {
                 Response::Agree => "Mark feedback as agreed/fixed",
@@ -121,7 +121,7 @@ fn action(verb: Verb) -> Command {
 fn program() -> Command {
     let json = flag("json", 'j', "Output as JSON");
     Command::new("pr-feedback").about(env!("CARGO_PKG_DESCRIPTION")).version(env!("CARGO_PKG_VERSION"))
-        .before_help("Requires: fgj (Forgejo CLI) for code.j4k.dev; git and repoq unless both --repo and --pr are given\nOverride paths: PR_FEEDBACK_GIT_PATH, PR_FEEDBACK_FGJ_PATH, PR_FEEDBACK_REPOQ_PATH\nForgejo API host: PR_FEEDBACK_FORGEJO_API_HOST")
+        .before_help("Requires: fgj logged in to the configured Forgejo API host (default code.j4k.dev); git and repoq unless both --repo and --pr are given\nOverride paths: PR_FEEDBACK_GIT_PATH, PR_FEEDBACK_FGJ_PATH, PR_FEEDBACK_REPOQ_PATH\nForgejo API host: PR_FEEDBACK_FORGEJO_API_HOST")
         .after_help(r#"Independent command examples:
   $ pr-feedback summary
   $ pr-feedback summary --porcelain

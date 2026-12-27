@@ -60,7 +60,9 @@ pub fn positive(s: &str) -> Option<u64> {
     {
         return None;
     }
-    s.parse().ok().filter(|n: &u64| *n <= 9_007_199_254_740_991)
+    s.parse()
+        .ok()
+        .filter(|n: &u64| *n <= crate::model::MAX_SAFE)
 }
 
 pub fn setting(name: &str) -> Result<Option<String>> {

@@ -228,7 +228,7 @@ impl Pending<'_> {
             pr,
             ..
         } = self;
-        let key = disposition::key(&service.host, &service.slug, pr, reply.id);
+        let key = disposition::key(&service.host, &service.slug, pr, reply.id());
         let id = match service.record(&finding.claim_id, &key, kind, message) {
             Ok(id) => id,
             Err(error) => return Err(Failure::UnverifiedWrite { reply, error }),

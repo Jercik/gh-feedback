@@ -71,13 +71,22 @@ fn published_review_and_inline_reply_ids_are_valid_targets_but_orphans_are_not()
     comments.conversations.push(Conversation {
         comments: vec![
             inline(
-                json!({"id":21,"user":{"login":"me"},"body":"<!-- gh-feedback:reply-to:20 -->"}),
+                json!({"id":21,"user":{"login":"me"},"body":"<!-- gh-feedback:reply-to:10 -->"}),
+            ),
+            inline(
+                json!({"id":19,"user":{"login":"me"},"body":"<!-- gh-feedback:reply-to:20 -->"}),
             ),
             inline(
                 json!({"id":20,"user":{"login":"other"},"body":"<!-- gh-feedback:reply-to:10 -->"}),
             ),
             inline(
-                json!({"id":22,"user":{"login":"me"},"body":"<!-- gh-feedback:reply-to:21 -->"}),
+                json!({"id":18,"user":{"login":"me"},"body":"<!-- gh-feedback:reply-to:19 -->"}),
+            ),
+            inline(
+                json!({"id":24,"user":{"login":"me"},"body":"<!-- gh-feedback:reply-to:25 -->"}),
+            ),
+            inline(
+                json!({"id":25,"user":{"login":"me"},"body":"<!-- gh-feedback:reply-to:24 -->"}),
             ),
             inline(
                 json!({"id":23,"user":{"login":"me"},"body":"<!-- gh-feedback:reply-to:404 -->"}),
@@ -89,7 +98,7 @@ fn published_review_and_inline_reply_ids_are_valid_targets_but_orphans_are_not()
         issue(31, "me", "> Replying to review #10"),
         issue(32, "me", "> Replying to review #11"),
         issue(33, "me", "> Replying to review #12"),
-        issue(34, "me", "> Replying to comment #22"),
+        issue(34, "me", "> Replying to comment #18"),
         issue(35, "me", "> Replying to review comment #23"),
     ];
     comments.classify("me");
@@ -98,8 +107,8 @@ fn published_review_and_inline_reply_ids_are_valid_targets_but_orphans_are_not()
         HashMap::from([
             (10, 10),
             (20, 20),
-            (21, 20),
-            (22, 20),
+            (19, 20),
+            (18, 20),
             (31, 10),
             (32, 32),
             (33, 33),

@@ -96,6 +96,8 @@ PR whose head is the current branch. `--repo <owner/repo>` selects the repositor
 to `origin`. `--repo` requires `--pr`, because a branch's PR is looked up only in origin's
 repository. With both given, no Git, `repoq`, or checkout is needed.
 
+Run these examples independently. Choose one action for your item.
+
 ```bash
 # Read another PR without a checkout
 pr-feedback summary --repo owner/repo --pr 12 --json
@@ -166,6 +168,8 @@ pipe or 1 for other output errors.
 
 ### Actions
 
+Setting a status reaction removes your other status reactions on that item and leaves unrelated reactions alone. Even on an ordinary PR comment, where 🎉 sets no status, `start` replaces your 🎉 with 👀.
+
 | Command                                    | Description                                                                                                                                                                                                                          |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `start <id>`                               | Mark as work-in-progress (reopens the conversation if you resolved it, then adds 👀 `eyes`)                                                                                                                                               |
@@ -203,29 +207,45 @@ The CLI reopens a conversation only if you resolved it. Reopening leaves
 sibling reactions unchanged. Check the conversation’s `resolver` in [`snapshot`](#complete-feedback-snapshots) to see who resolved it.
 
 If someone else resolved the conversation, `start` leaves it resolved and
-updates your reactions. If an attempted reopen fails, `start` stops before
-changing reactions.
+updates your reactions.
+
+### Recovering a failed action
+
+For failed `dismiss` or `reopen` commands, follow the [disposition recovery steps](#recovering-a-disposition).
+
+If `start` fails to reopen a conversation, it stops before changing reactions.
 Correct the error and rerun `start`. It checks the current state, so it can
 recover even if the server reopened the conversation before the error surfaced.
 
-If `ack` fails while updating the item, it tries to restore your previous
-reactions. Forgejo may have resolved the conversation even if `ack` never
-received confirmation. Check your reactions and the conversation’s `resolver`
-in `snapshot` before retrying.
+If `ack` fails after a reaction might have changed, it tries to restore your
+previous reactions. It skips restoration if the first write was never sent or
+the write itself returned a 4xx response. Forgejo may have resolved the conversation even if `ack`
+never received confirmation. Check your reactions and the conversation’s
+`resolver` in a stable `snapshot` (exit 0) before retrying.
+
+If Forgejo names an unexpected account, `ack` skips restoration or stops
+restoring if it has started. Inspect which reactions landed. Compare the token
+account with the login stored by `fgj` and correct the login only if they differ.
+
+If `agree`, `disagree` or `ask` posted a reply but the status update failed,
+**do not repeat the command**. Inspect the item and follow the warning to
+finish only the missing steps from the intended account.
 
 If `agree` or `disagree` recorded the final reaction but failed to update the
 conversation, **do not repeat the command**.
-Check the conversation’s `resolver` in `snapshot` instead:
+Use a stable `snapshot` (exit 0) to check the conversation’s `resolver` instead:
 
 - After `agree`, if `resolver` is `null` and the conversation meets the
-  conditions above for resolving it, retry only `fgj pr review resolve`.
+  [conditions for resolution](#conversation-resolution), retry only `fgj pr review resolve`.
 - After `disagree`, if `resolver` still names you, retry only
   `fgj pr review unresolve`.
 
+### Hiding resolved items
+
 `summary --hide-resolved` hides settled inline findings even while an unsettled
 sibling keeps the conversation open. It hides every finding in a resolved
-conversation. For a plain PR comment, the flag hides the item once its status
-is final, even if you disagreed.
+conversation. For a plain PR comment or review body, the flag hides the item
+once its status is final (settled or `disagreed`).
 
 ### Complete feedback snapshots
 
@@ -271,7 +291,8 @@ item to update instead. You can still use `reply` on those comments.
 An inline comment record differs: it is `kind: "reply"` whenever it
 carries the viewer's marker, even when `replyTo` names a comment that is not in
 the document. Status commands follow an inline reply to its finding. If they
-cannot find it, they reject the status change. You can still use `reply`.
+cannot find it, they reject the status change. `reply` targets the finding when
+it can follow the marker chain. Otherwise you can still reply to the inline comment.
 
 Native inline replies retain the persisted `<!-- gh-feedback:reply-to:ID -->` marker so existing inline replies continue to attach to their original feedback items. The marker is a stored-data contract, not a command or package alias.
 
@@ -321,24 +342,35 @@ You can dismiss or reopen a review-service finding whether Actions posted it as 
 
 `dismiss` replies to the finding and records a `dismissed` disposition with the review service. That keeps the finding closed in later reviews until `reopen` reconsiders it. After confirming the disposition, `dismiss` adds the hooray reaction (🎉) and tries to resolve its inline conversation, if any, when [ready](#conversation-resolution). On an item that is not a review-service finding, `dismiss` fails with `Error: #<id> is not a review-service finding; use 'disagree'.`
 
-The command needs the same [service credentials](#service-credentials) as `review`. `--dry-run` makes no writes and cannot confirm that the conversation will resolve. For an open conversation, the CLI checks whether sibling findings allow resolution only after recording the dismissal and adding the reaction. Once your dismissal completes, only `reopen` changes your status on the finding because it also reverses the service decision. You can still use `reply` to comment.
+`reopen <id> -m "..."` reconsiders a dismissal. It replies, records a `reopened` disposition, reopens the conversation if you resolved it, and sets the eyes reaction.
 
-If Forgejo reports that a POST landed under another account, correct the login stored by `fgj` and check what that account posted before acting again. Repeating the command can duplicate a reply.
+Both commands need the same [service credentials](#service-credentials) as `review`. `--dry-run` makes no writes and cannot confirm that the conversation will resolve. For an open conversation, the CLI checks whether sibling findings allow resolution only after recording the dismissal and adding the reaction. Once your dismissal completes, only `reopen` changes your status on the finding because it also reverses the service decision. You can still use `reply` to comment.
+
+#### Recovering a disposition
+
+If a response names another account, stop and inspect which replies and reactions landed. After a redirect, the named account may be the author of another comment. The name alone doesn’t tell you which account made the change. Compare the token account with the login stored by `fgj` and correct the login only if they differ. Repeating the command can duplicate a reply. A dry run checks the decision, not the account that would post a reaction.
 
 If a step fails after `dismiss` or `reopen` posts or reuses a reply, the command exits 1. A warning that says the reply exists gives its URL or, if Forgejo returned no URL, its comment ID. The Forgejo item and reply numbers identify comments, not the service decision.
+
+If the warning gave no disposition ID, stop and review the finding again. A reply ID cannot identify a service decision.
 
 If the dismissal reaction failed, finish the dismissal before making another status change. Ordinary status commands check reactions, not the service decision, so they can still succeed while the reaction is missing. If you already set another final status, it blocks verification. `start` can reopen a conversation you resolved. If you accept that and want to clear your final status, run `start` on the same item and PR before verification.
 
 Before retrying, repeat the original command **with `--dry-run --verbose`**. Keep the same message and any original `--repo` and `--pr` options. The CLI checks the review service without writing and reports the current disposition ID and whether the action and message match.
 
-- If the check succeeds, compare the current disposition ID with the disposition ID in the warning. Rerun without `--dry-run` to finish the Forgejo steps only if the IDs, action and message match.
-- Stop if the check fails, the warning gave no disposition ID, the service has no current disposition or the details differ. A new decision can supersede yours even with identical text. Review the finding again before making another decision.
+- If the check succeeds, compare the current disposition ID with the disposition ID in the warning. Only if the IDs, action and message match, finish the missing Forgejo steps. If no response named an unexpected account, rerun without `--dry-run` to do so.
+- Stop if the check fails, the service has no current disposition or the details differ. A new decision can supersede yours even with identical text. Review the finding again before making another decision.
 
 Another reviewer can still change the decision between commands.
 
-Both `dismiss` and `reopen` skip a matching recorded decision. Otherwise they may post another reply. They can reuse your matching reply only if there is no current decision or the reply is newer than that decision. Timestamps in the same millisecond count as equal and prevent reuse.
+If any response named an unexpected account, do not rerun `dismiss` or `reopen` without `--dry-run`, even after checking the login and verifying the decision. Only after the verification above succeeds, finish the missing steps by hand from the intended account on the same item:
 
-`reopen <id> -m "..."` reconsiders a dismissal. It replies, records a `reopened` disposition, reopens the conversation if you resolved it, and sets the eyes reaction.
+- For a dismissal, add hooray (🎉). Remove your other status reactions. Resolve the inline conversation only if it is [ready](#conversation-resolution).
+- For a reopening, reopen the inline conversation only if you resolved it. Set eyes (👀). Remove your other status reactions, including hooray (🎉) and confused (😕) if present.
+
+Leave unrelated reactions alone. In a stable snapshot for the intended account, verify the item’s `viewerReactions` and `status` and, for an inline conversation, its `resolver`.
+
+Both `dismiss` and `reopen` skip a matching recorded decision. Otherwise they may post another reply. They can reuse your matching reply only if there is no current decision or the reply is newer than that decision. Timestamps in the same millisecond count as equal and prevent reuse.
 
 ### Summary Output
 
@@ -348,7 +380,7 @@ Status combines your reactions with resolution state:
 
 | Status           | Meaning                                                                                                                |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `pending`        | Needs attention (none of your reactions sets a status)                                                                 |
+| `pending`        | None of your reactions sets a status and the item is outside a resolved conversation.                                                                 |
 | `in-progress`    | Work started, or reactions and resolution disagree (e.g. conflicting final reactions, resolved with no final reaction) |
 | `awaiting-reply` | Asked a question (😕) with no final reaction. A reply leaves 😕 in place. A resolved conversation shows `in-progress` instead.                                                              |
 | `agreed`         | Fixed (👍; the conversation may stay open, see [Conversation resolution](#conversation-resolution))                    |
@@ -398,8 +430,8 @@ For inline drafts, read `unpublishedInlineComments` in the
 
 For a published inline finding, `detail --json` lists the finding in `comments`
 followed by that account’s inline replies. A reply joins the thread only if
-its reply markers lead back to the finding through published inline comments
-with successively lower IDs. Selecting such a reply shows the same thread.
+its reply markers lead back to the finding through published inline comments.
+Selecting such a reply shows the same thread.
 A marked inline reply by that account without a matching thread appears alone.
 Other accounts’ inline comments count as separate findings.
 
