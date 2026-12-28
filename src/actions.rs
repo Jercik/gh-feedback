@@ -8,30 +8,47 @@ use crate::{
     success, write_diagnostic,
 };
 use anyhow::{Context, Result, bail, ensure};
-use resolution::{complete, resolver};
+use resolution::{REOPEN_FIRST, Start, complete, start_for};
 use std::{io, os::fd::AsFd};
 
 struct Thread {
-    root: Box<Inline>,
-    resolver: Option<User>,
-    replies: Vec<Inline>,
+    comments: Vec<Inline>,
+    root: usize,
+    replies: Vec<usize>,
 }
 impl Thread {
-    fn find(mut comments: Vec<Inline>, id: u64) -> Option<Self> {
+    fn find(comments: Vec<Inline>, id: u64) -> Option<Self> {
         let ids = model::inline_roots(comments.iter());
         let root_id = ids.get(&id).copied().unwrap_or(id);
-        let (index, root) = comments.iter().enumerate().find(|(_, c)| c.id == root_id)?;
-        let resolver = resolver(&comments, root).cloned();
-        let root = Box::new(comments.remove(index));
+        let root = comments.iter().position(|c| c.id == root_id)?;
         let replies = comments
-            .into_iter()
-            .filter(|c| c.kind == model::Kind::Reply && ids.get(&c.id) == Some(&root_id))
+            .iter()
+            .enumerate()
+            .filter(|(index, c)| {
+                *index != root && c.kind == model::Kind::Reply && ids.get(&c.id) == Some(&root_id)
+            })
+            .map(|(index, _)| index)
             .collect();
         Some(Self {
+            comments,
             root,
-            resolver,
             replies,
         })
+    }
+    fn root(&self) -> &Inline {
+        self.comments
+            .get(self.root)
+            .expect("the root was located in this immutable listing")
+    }
+    fn replies(&self) -> impl Iterator<Item = &Inline> {
+        self.replies.iter().map(|&index| {
+            self.comments
+                .get(index)
+                .expect("reply positions refer to the same immutable listing")
+        })
+    }
+    fn start(&self, viewer: &str) -> Result<Start> {
+        start_for(&self.comments, self.root().id, viewer)
     }
 }
 enum Source {
@@ -108,13 +125,13 @@ impl Item {
         } else if let Some(issue) = forge.issue(id)? {
             Source::Comment(Box::new(issue))
         } else {
+            let viewer = forge.viewer()?;
             Source::Thread(
-                Thread::find(forge.published(&reviews, forge.viewer()?)?, id)
-                    .with_context(missing)?,
+                Thread::find(forge.published(&reviews, viewer)?, id).with_context(missing)?,
             )
         };
         let target = match &source {
-            Source::Thread(thread) => thread.root.id,
+            Source::Thread(thread) => thread.root().id,
             Source::Review(_) | Source::Comment(_) => id,
         };
         let id = ActionId::new(target).with_context(|| {
@@ -127,19 +144,13 @@ impl Item {
     }
     fn inline(&self) -> Option<&Inline> {
         match &self.source {
-            Source::Thread(thread) => Some(&thread.root),
-            _ => None,
-        }
-    }
-    fn owner(&self) -> Option<&User> {
-        match &self.source {
-            Source::Thread(thread) => thread.resolver.as_ref(),
+            Source::Thread(thread) => Some(thread.root()),
             _ => None,
         }
     }
     fn service_finding(&self) -> Option<service::Finding> {
         match &self.source {
-            Source::Thread(thread) => thread.root.service_finding.clone(),
+            Source::Thread(thread) => thread.root().service_finding.clone(),
             Source::Comment(comment) => comment.service_finding(),
             Source::Review(_) => None,
         }
@@ -150,17 +161,13 @@ impl Item {
             && let Some(comment) = self.inline()
         {
             let id = comment.pull_request_review_id;
-            let review = forge.review(id)?;
-            ensure!(
-                review.id == id && review.is_published_actions_review(),
-                "Error: Could not confirm review #{id} as a published Actions review."
-            );
+            forge.published_actions_review(id)?;
         }
         Ok(finding)
     }
     fn found(&self) {
         let (kind, user) = match &self.source {
-            Source::Thread(thread) => ("thread", &thread.root.user),
+            Source::Thread(thread) => ("thread", &thread.root().user),
             Source::Review(u) => ("review", u),
             Source::Comment(comment) => ("comment", &comment.user),
         };
@@ -184,7 +191,7 @@ impl Item {
     }
     fn reply_channel(&self) -> ReplyChannel<'_> {
         match &self.source {
-            Source::Thread(thread) => match thread.root.thread_review() {
+            Source::Thread(thread) => match thread.root().thread_review() {
                 Some(review) => ReplyChannel::Thread(thread, review),
                 None => ReplyChannel::Issue(markers::Subject::Inline),
             },
@@ -195,7 +202,7 @@ impl Item {
     fn reply(&self, forge: &Forge, message: &str) -> Result<ReplyRef> {
         let (review, body) = match self.reply_channel() {
             ReplyChannel::Thread(thread, review) => {
-                (Some(review), thread.root.thread_body(message))
+                (Some(review), thread.root().thread_body(message))
             }
             ReplyChannel::Issue(subject) => (None, subject.reply(self.id(), message)),
         };
@@ -204,8 +211,7 @@ impl Item {
     fn own_replies(&self, forge: &Forge) -> Result<Vec<PriorReply>> {
         if let ReplyChannel::Thread(thread, _) = self.reply_channel() {
             return thread
-                .replies
-                .iter()
+                .replies()
                 .map(|c| {
                     Ok(PriorReply {
                         reference: ReplyRef::new(c.id, c.html_url.clone())
@@ -302,23 +308,39 @@ impl StatusTransition<'_> {
         }
         Ok(())
     }
-    fn complete(&self, outcome: Status) -> Result<()> {
-        if self.item.inline().is_some() {
-            complete(self.forge, self.item.id(), outcome)?;
+    fn verify_unchanged_markers(&self, context: &str) -> Result<(), UpdateError> {
+        let current = ViewerState::for_viewer(
+            self.forge
+                .required_reactions(self.item.id())
+                .map_err(UpdateError::Unchanged)?,
+            self.forge.viewer().map_err(UpdateError::Unchanged)?,
+            self.item.service_finding().is_some(),
+        );
+        if !self.prior.same_markers(&current) {
+            return Err(UpdateError::Unchanged(anyhow::anyhow!(
+                "Status reactions on #{} changed {context}. Review the current status before retrying.",
+                self.item.id()
+            )));
         }
         Ok(())
     }
-    fn may_reopen(&self) -> Result<bool> {
-        Ok(self.item.owner().and_then(|u| u.login.as_deref()) == Some(self.forge.viewer()?))
-    }
-    fn start(&self) -> Result<(), UpdateError> {
-        if self.may_reopen()? {
-            self.complete(Status::InProgress)?;
+    fn complete(&self, outcome: Status) -> Result<(), UpdateError> {
+        if let Source::Thread(thread) = &self.item.source {
+            let previous = if outcome == Status::Disagreed {
+                Some(
+                    thread
+                        .start(self.forge.viewer().map_err(UpdateError::Unchanged)?)
+                        .map_err(UpdateError::Unchanged)?,
+                )
+            } else {
+                None
+            };
+            complete(self.forge, thread.root(), outcome, previous)?;
         }
-        self.set_reactions(Status::InProgress)
+        Ok(())
     }
     fn acknowledge(&self) -> Result<()> {
-        match ACK.apply(self) {
+        match ACK.prepare(self)?.apply() {
             Ok(()) => Ok(()),
             Err(UpdateError::AccountMismatch(error) | UpdateError::Unchanged(error)) => Err(error),
             Err(UpdateError::Failed(error)) => {
@@ -370,8 +392,6 @@ enum Finish {
 
 const ACK: Finish = Finish::Settle(Status::Acknowledged);
 
-const REOPEN_FIRST: &str = "reopen the conversation if you resolved it, then ";
-
 fn add_reaction(status: Status) -> String {
     let reaction = status.reaction().expect("a status update has a reaction");
     format!("add {reaction}")
@@ -388,9 +408,9 @@ pub fn start_preview() -> String {
     Finish::Start.preview()
 }
 
-fn manual_steps(status: Status) -> String {
+fn manual_steps(status: Status, inline: bool) -> String {
     let others = status.other_reactions().collect::<Vec<_>>().join(", ");
-    let prefix = if status == Status::InProgress {
+    let prefix = if inline && status == Status::InProgress {
         REOPEN_FIRST
     } else {
         ""
@@ -399,7 +419,7 @@ fn manual_steps(status: Status) -> String {
         "{prefix}{}. Remove your other status reactions ({others}).",
         add_reaction(status)
     );
-    if status.done() {
+    if inline && status.done() {
         format!("{steps} {}", resolution::recovery(status))
     } else {
         steps
@@ -422,12 +442,121 @@ impl Finish {
         }
     }
 
-    fn apply(&self, transition: &StatusTransition<'_>) -> Result<(), UpdateError> {
+    fn prepare<'a, 'b>(&self, transition: &'a StatusTransition<'b>) -> Result<Prepared<'a, 'b>> {
+        Ok(match self {
+            Self::Start => {
+                let action = match &transition.item.source {
+                    Source::Thread(thread) => thread.start(transition.forge.viewer()?)?,
+                    Source::Review(_) | Source::Comment(_) => Start::React,
+                };
+                Prepared::Start(transition, action)
+            }
+            Self::Settle(status) => Prepared::Settle(transition, *status),
+        })
+    }
+}
+
+fn settlement_error(error: UpdateError, status: Status, forge: &Forge, id: u64) -> UpdateError {
+    match error {
+        UpdateError::Failed(error) if status == Status::Acknowledged => UpdateError::Failed(
+            anyhow::anyhow!("{error:#}\n{}", resolution::ack_recovery(id, forge)),
+        ),
+        other @ (UpdateError::Failed(_)
+        | UpdateError::Unchanged(_)
+        | UpdateError::AccountMismatch(_)) => other.after_write(),
+    }
+}
+
+enum Prepared<'a, 'b> {
+    Start(&'a StatusTransition<'b>, Start),
+    Settle(&'a StatusTransition<'b>, Status),
+}
+
+impl Prepared<'_, '_> {
+    fn preview(&self) -> String {
         match self {
-            Self::Start => transition.start(),
-            Self::Settle(status) => {
-                transition.set_reactions(*status)?;
-                transition.complete(*status).map_err(UpdateError::Failed)
+            Self::Start(_, action) => action.preview(reaction_preview(Status::InProgress)),
+            Self::Settle(_, status) => Finish::Settle(*status).preview(),
+        }
+    }
+    fn apply_decision(self, finding: &service::Finding) -> Result<(), UpdateError> {
+        let (Self::Start(transition, _) | Self::Settle(transition, _)) = &self;
+        let item = transition.item;
+        let id = item.id();
+        let forge = transition.forge;
+        if item.inline().is_none() {
+            let current = forge
+                .issue(id)
+                .map_err(UpdateError::Unchanged)?
+                .and_then(|issue| issue.service_finding());
+            if current.as_ref() != Some(finding) {
+                return Err(UpdateError::Unchanged(anyhow::anyhow!(
+                    "The review-service finding on comment #{id} changed. Check the original decision and the current comment in Forgejo before retrying."
+                )));
+            }
+            transition.verify_unchanged_markers("while recording the decision")?;
+        }
+        self.apply()
+    }
+    fn apply(self) -> Result<(), UpdateError> {
+        match self {
+            Self::Start(transition, action) => {
+                if let Some(original) = transition.item.inline() {
+                    let reopened = resolution::reopen(
+                        transition.forge,
+                        original,
+                        action,
+                        &transition.prior,
+                    )
+                    .map_err(|error| match error {
+                        UpdateError::Failed(report) => UpdateError::Failed(anyhow::anyhow!(
+                            "{report:#}\nThe conversation may already be open. Verify the anchor and resolver in Forgejo before retrying."
+                        )),
+                        other => other,
+                    })?;
+                    if reopened {
+                        return transition
+                            .set_reactions(Status::InProgress)
+                            .map_err(|error|{
+                                let report=anyhow::anyhow!("Reopened the conversation for #{}, but the reaction update did not complete: {error:#}\nCheck your reactions in Forgejo before retrying.",original.id);
+                                match error {
+                                    UpdateError::AccountMismatch(_)=>UpdateError::AccountMismatch(report),
+                                    UpdateError::Failed(_)|UpdateError::Unchanged(_)=>UpdateError::Failed(report),
+                                }
+                            });
+                    }
+                }
+                transition.set_reactions(Status::InProgress)
+            }
+            Self::Settle(transition, status) => {
+                if status == Status::Dismissed
+                    && let Some(original) = transition.item.inline()
+                {
+                    resolution::confirm_dismissal(transition.forge, original)
+                        .map_err(UpdateError::Unchanged)?;
+                    transition.verify_unchanged_markers("while recording the decision")?;
+                }
+                transition.set_reactions(status)?;
+                if status == Status::Dismissed && transition.item.inline().is_some() {
+                    let current = ViewerState::for_viewer(
+                        transition
+                            .forge
+                            .required_reactions(transition.item.id())
+                            .map_err(UpdateError::Failed)?,
+                        transition.forge.viewer().map_err(UpdateError::Failed)?,
+                        transition.item.service_finding().is_some(),
+                    );
+                    if !current.status.settled() {
+                        return Err(UpdateError::Failed(anyhow::anyhow!(
+                            "Status reactions on #{} are now \"{}\" instead of settled; skipped resolving its conversation. Review the current status before retrying.",
+                            transition.item.id(),
+                            current.status.as_str()
+                        )));
+                    }
+                }
+                transition.complete(status).map_err(|error| {
+                    settlement_error(error, status, transition.forge, transition.item.id())
+                })
             }
         }
     }
@@ -531,24 +660,10 @@ fn apply(forge: &Forge, verb: Verb, item: Item, message: &str, dry_run: bool) ->
                 bail!(dismissed(item.id()));
             }
             item.found();
-            let reopen = transition.may_reopen()?;
-            let steps = if reopen {
-                start_preview()
-            } else {
-                reaction_preview(Status::InProgress)
-            };
-            verbose!("Actions: {steps} (in-progress)");
-            if !reopen && item.owner().is_some() {
-                write_diagnostic(format_args!(
-                    "Note: reopen skipped - {}.",
-                    resolution::PRESERVED
-                ));
-            }
+            let prepared = Finish::Start.prepare(&transition)?;
+            verbose!("Actions: {} (in-progress)", prepared.preview());
             if !dry_run {
-                if reopen {
-                    verbose!("Reopening...");
-                }
-                transition.start().map_err(UpdateError::into_report)?;
+                prepared.apply().map_err(UpdateError::into_report)?;
                 verbose!("{} Marked #{id} as in-progress.", success());
             }
         }
@@ -566,6 +681,11 @@ fn apply(forge: &Forge, verb: Verb, item: Item, message: &str, dry_run: bool) ->
         Verb::Respond(response) => {
             let transition = item.transition(forge)?;
             transition.require_open()?;
+            if response == Response::Disagree
+                && let Source::Thread(thread) = &item.source
+            {
+                thread.start(forge.viewer()?)?;
+            }
             let (outcome, preview) = response.outcome();
             let noun = response.noun();
             item.preview(&preview, noun, message);
@@ -578,21 +698,18 @@ fn apply(forge: &Forge, verb: Verb, item: Item, message: &str, dry_run: bool) ->
                     bail!(
                         "Warning: {} posted, but status update failed: {e:#}\nDo not repeat {name}; inspect the item in the forge. Finish only the missing steps manually from the intended account: {}\n{}",
                         capital(noun),
-                        manual_steps(outcome),
+                        manual_steps(outcome, item.inline().is_some()),
                         reply_reference(&reply)
                     );
                 }
-                if outcome.done() {
-                    verbose!("Applying conversation policy...");
-                    if let Err(e) = transition.complete(outcome) {
-                        bail!(
-                            "Warning: Reply posted and status set to {}, but the conversation state for this outcome is unconfirmed: {e:#}\nDo not repeat {name}. Run '{}'. Check the conversation only in a stable snapshot (exit 0). {}\n{}",
-                            outcome.as_str(),
-                            resolution::snapshot(&forge.slug, forge.pr),
-                            resolution::recovery(outcome),
-                            reply_reference(&reply)
-                        );
-                    }
+                if let Err(e) = transition.complete(outcome) {
+                    bail!(
+                        "Warning: Reply posted and status set to {}, but the conversation state for this outcome is unconfirmed: {e:#}\nDo not repeat {name}. Run: {}\nCheck the conversation only in a stable snapshot (exit 0). {}\n{}",
+                        outcome.as_str(),
+                        resolution::snapshot(forge),
+                        resolution::response_recovery(outcome, &e),
+                        reply_reference(&reply)
+                    );
                 }
 
                 if response == Response::Ask {

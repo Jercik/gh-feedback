@@ -1,6 +1,8 @@
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{HashMap, HashSet};
+mod conversation;
+pub use conversation::{First, Matches, groups};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -60,16 +62,66 @@ impl Status {
     }
 }
 
-#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct User {
-    pub id: Option<i64>,
-    #[serde(deserialize_with = "login")]
-    pub login: Option<String>,
+// Serde's struct decoder also accepts positional arrays. Use the remote
+// derive for the fields and require an object at the Deserialize boundary.
+macro_rules! object_record {
+    (serialize $message:literal; $(#[$attr:meta])* $vis:vis struct $record:ident $fields:tt) => {
+        object_record!($message; #[derive(serde::Serialize)] $(#[$attr])* $vis struct $record $fields);
+        impl serde::Serialize for $record {
+            fn serialize<S: serde::Serializer>(&self, output: S) -> Result<S::Ok, S::Error> {
+                Self::serialize(self, output)
+            }
+        }
+    };
+    ($message:literal; $(#[$attr:meta])* $vis:vis struct $record:ident $fields:tt) => {
+        #[derive(serde::Deserialize)]
+        #[serde(remote = "Self")]
+        $(#[$attr])*
+        $vis struct $record $fields
+        impl<'de> serde::Deserialize<'de> for $record {
+            fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+                struct Object;
+                impl<'de> serde::de::Visitor<'de> for Object {
+                    type Value = $record;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str($message.trim_start_matches("expected "))
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        map: A,
+                    ) -> Result<$record, A::Error> {
+                        $record::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    }
+                    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                        self,
+                        _seq: A,
+                    ) -> Result<$record, A::Error> {
+                        Err(serde::de::Error::custom($message))
+                    }
+                }
+                input.deserialize_any(Object)
+            }
+        }
+    };
+}
+pub(crate) use object_record;
+
+object_record! {
+    serialize "expected a user object or null";
+    #[derive(Default, Debug, Clone, PartialEq, Eq)]
+    pub struct User {
+        pub id: Option<i64>,
+        #[serde(deserialize_with = "login")]
+        pub login: Option<String>,
+    }
 }
 fn login<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     String::deserialize(d).map(Some)
 }
 impl User {
+    pub fn identifiable(&self) -> bool {
+        self.login.as_deref().is_some_and(crate::tools::valid_login)
+    }
     pub fn author(&self) -> &str {
         self.login.as_deref().unwrap_or("ghost")
     }
@@ -85,12 +137,16 @@ pub fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(
 }
 pub const MAX_SAFE: u64 = 9_007_199_254_740_991;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ActionId(u64);
 
 impl ActionId {
-    pub fn new(id: u64) -> Option<Self> {
-        (1..=MAX_SAFE).contains(&id).then_some(Self(id))
+    pub const fn new(id: u64) -> Option<Self> {
+        if id > 0 && id <= MAX_SAFE {
+            Some(Self(id))
+        } else {
+            None
+        }
     }
 
     pub fn get(self) -> u64 {
@@ -154,11 +210,14 @@ pub struct PriorReply {
     pub created_at: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct Reaction {
-    pub content: String,
-    #[serde(default, deserialize_with = "nullable")]
-    pub user: User,
+object_record! {
+    "expected a reaction object";
+    #[derive(Debug)]
+    pub struct Reaction {
+        pub content: String,
+        #[serde(default, deserialize_with = "nullable")]
+        pub user: User,
+    }
 }
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -174,46 +233,52 @@ pub enum Kind {
     Finding,
     Reply,
 }
-#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize, Clone)]
-#[serde(rename_all(serialize = "camelCase"))]
-pub struct Issue {
-    pub id: u64,
-    #[serde(skip_deserializing)]
-    pub kind: Kind,
-    #[serde(skip_deserializing)]
-    pub reply_to: Option<u64>,
-    #[serde(default, deserialize_with = "nullable")]
-    pub user: User,
-    #[serde(default, deserialize_with = "nullable")]
-    pub body: String,
-    pub created_at: Option<String>,
-    pub updated_at: Option<String>,
-    pub html_url: Option<String>,
-    #[serde(skip_serializing)]
-    pub pull_request_url: Option<String>,
-    #[serde(skip_serializing)]
-    pub issue_url: Option<String>,
-    #[serde(flatten, skip_deserializing)]
-    pub finding: FindingState,
+object_record! {
+    serialize "expected an issue comment object";
+    #[derive(Debug, Default, PartialEq, Eq, Clone)]
+    #[serde(rename_all(serialize = "camelCase"))]
+    pub struct Issue {
+        pub id: u64,
+        #[serde(skip_deserializing)]
+        pub kind: Kind,
+        #[serde(skip_deserializing)]
+        pub reply_to: Option<u64>,
+        #[serde(default, deserialize_with = "nullable")]
+        pub user: User,
+        #[serde(default, deserialize_with = "nullable")]
+        pub body: String,
+        pub created_at: Option<String>,
+        pub updated_at: Option<String>,
+        pub html_url: Option<String>,
+        #[serde(skip_serializing)]
+        pub pull_request_url: Option<String>,
+        #[serde(skip_serializing)]
+        pub issue_url: Option<String>,
+        #[serde(flatten, skip_deserializing)]
+        pub finding: FindingState,
+    }
 }
-#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize, Clone)]
-#[serde(rename_all(serialize = "camelCase"))]
-pub struct Review {
-    pub id: u64,
-    pub state: String,
-    #[serde(skip_deserializing)]
-    pub unpublished: bool,
-    #[serde(default, deserialize_with = "nullable")]
-    pub user: User,
-    #[serde(default, deserialize_with = "nullable")]
-    pub body: String,
-    pub submitted_at: Option<String>,
-    pub commit_id: Option<String>,
-    pub html_url: Option<String>,
-    #[serde(skip_deserializing)]
-    pub backing_comment_id: Option<u64>,
-    #[serde(flatten, skip_deserializing)]
-    pub finding: FindingState,
+object_record! {
+    serialize "expected a review object";
+    #[derive(Debug, Default, PartialEq, Eq, Clone)]
+    #[serde(rename_all(serialize = "camelCase"))]
+    pub struct Review {
+        pub id: u64,
+        pub state: String,
+        #[serde(skip_deserializing)]
+        pub unpublished: bool,
+        #[serde(default, deserialize_with = "nullable")]
+        pub user: User,
+        #[serde(default, deserialize_with = "nullable")]
+        pub body: String,
+        pub submitted_at: Option<String>,
+        pub commit_id: Option<String>,
+        pub html_url: Option<String>,
+        #[serde(skip_deserializing)]
+        pub backing_comment_id: Option<u64>,
+        #[serde(flatten, skip_deserializing)]
+        pub finding: FindingState,
+    }
 }
 impl Review {
     pub fn is_item(&self) -> bool {
@@ -245,7 +310,7 @@ pub struct Inline {
     pub display_line: i64,
     pub pull_request_review_id: u64,
     pub html_url: Option<String>,
-    pub resolver: Option<User>,
+    pub resolver: Option<ConfirmedResolver>,
     #[serde(flatten)]
     pub finding: FindingState,
     #[serde(skip)]
@@ -313,70 +378,85 @@ pub struct Comments {
     pub conversations: Vec<Conversation>,
     pub unpublished_inline_comments: Vec<Inline>,
 }
-#[derive(Debug, PartialEq, Eq, Deserialize, Serialize, Default)]
-pub struct Pull {
-    pub number: u64,
-    pub html_url: String,
-    pub state: String,
-    pub title: String,
-    #[serde(default, deserialize_with = "nullable")]
-    pub body: String,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub user: Option<Option<PullUser>>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub head: Option<Option<Head>>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub base: Option<Option<Base>>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub draft: Option<Option<bool>>,
+object_record! {
+    serialize "expected a pull request object";
+    #[derive(Debug, PartialEq, Eq, Default)]
+    pub struct Pull {
+        pub number: u64,
+        pub html_url: String,
+        pub state: String,
+        pub title: String,
+        #[serde(default, deserialize_with = "nullable")]
+        pub body: String,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        pub user: Option<Option<PullUser>>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        pub head: Option<Option<Head>>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        pub base: Option<Option<Base>>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        pub draft: Option<Option<bool>>,
+    }
 }
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
 }
-#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub struct PullUser {
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    id: Option<Option<i64>>,
-    login: String,
+object_record! {
+    serialize "expected a pull request author object";
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct PullUser {
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        id: Option<Option<i64>>,
+        login: String,
+    }
 }
-#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub struct Head {
-    pub r#ref: String,
-    sha: String,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub repo: Option<Option<Repo>>,
+object_record! {
+    serialize "expected a pull request head object";
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Head {
+        pub r#ref: String,
+        sha: String,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        pub repo: Option<Option<Repo>>,
+    }
 }
-#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub struct Repo {
-    pub full_name: String,
+object_record! {
+    serialize "expected a repository object";
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Repo {
+        pub full_name: String,
+    }
 }
-#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub struct Base {
-    r#ref: String,
+object_record! {
+    serialize "expected a pull request base object";
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Base {
+        r#ref: String,
+    }
 }
 #[derive(Debug, Serialize)]
 pub struct Snapshot {
@@ -417,6 +497,15 @@ impl FindingState {
 }
 
 impl ViewerState {
+    pub fn same_markers(&self, other: &Self) -> bool {
+        fn markers(state: &ViewerState) -> impl Iterator<Item = &String> {
+            state
+                .reactions
+                .iter()
+                .filter(|name| Status::owns_reaction(name))
+        }
+        markers(self).eq(markers(other))
+    }
     pub fn replaced(&self, new: &str) -> std::collections::BTreeSet<&str> {
         self.reactions
             .iter()
@@ -482,25 +571,83 @@ impl Review {
     }
 }
 
-#[derive(Deserialize)]
-pub struct RawInline {
-    id: u64,
-    #[serde(default, deserialize_with = "nullable")]
-    user: User,
-    #[serde(default, deserialize_with = "nullable")]
-    body: String,
-    #[serde(default, deserialize_with = "nullable")]
-    path: String,
-    position: Option<i32>,
-    original_position: Option<i32>,
-    extra_lines_count: Option<i32>,
-    created_at: Option<String>,
-    pull_request_review_id: Option<u64>,
-    html_url: Option<String>,
-    resolver: Option<User>,
+object_record! {
+    "expected a comment object";
+    struct RawInline {
+        id: u64,
+        #[serde(default, deserialize_with = "nullable")]
+        user: User,
+        #[serde(default, deserialize_with = "nullable")]
+        body: String,
+        #[serde(default, deserialize_with = "nullable")]
+        path: String,
+        position: Option<i32>,
+        original_position: Option<i32>,
+        extra_lines_count: Option<i32>,
+        created_at: Option<String>,
+        pull_request_review_id: Option<u64>,
+        html_url: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        resolver: Option<ConfirmedResolver>,
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum ConfirmedResolver {
+    Resolved(User),
+    Open,
+}
+
+impl<'de> Deserialize<'de> for ConfirmedResolver {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        struct Resolver;
+        impl<'de> serde::de::Visitor<'de> for Resolver {
+            type Value = ConfirmedResolver;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a user object or null")
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<ConfirmedResolver, E> {
+                Ok(ConfirmedResolver::Open)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<ConfirmedResolver, A::Error> {
+                User::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    .map(ConfirmedResolver::Resolved)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                _seq: A,
+            ) -> Result<ConfirmedResolver, A::Error> {
+                Err(serde::de::Error::custom("expected a user object or null"))
+            }
+        }
+        input
+            .deserialize_any(Resolver)
+            .map_err(|error| serde::de::Error::custom(format!("invalid resolver: {error}")))
+    }
 }
 impl RawInline {
-    pub fn normalize(self, review: &Review, viewer: &str) -> Inline {
+    fn checked(self, review: &Review, viewer: &str) -> Result<Inline> {
+        ensure!(
+            self.pull_request_review_id.is_none_or(|id| id == review.id),
+            "Received a comment from another review while reading review #{}",
+            review.id
+        );
+        ensure!(self.id > 0, "Inline comment ID is zero");
+        ensure!(review.id > 0, "Enclosing review ID is zero");
+        if let Some(ConfirmedResolver::Resolved(resolver)) = &self.resolver {
+            ensure!(
+                resolver.identifiable(),
+                "expected a valid resolver login for inline comment #{}",
+                self.id
+            );
+        }
+        Ok(self.into_inline(review, viewer))
+    }
+
+    fn into_inline(self, review: &Review, viewer: &str) -> Inline {
         let position = i64::from(self.position.unwrap_or_default());
         let original_position = i64::from(self.original_position.unwrap_or_default());
         let extra_lines_count = i64::from(self.extra_lines_count.unwrap_or_default());
@@ -565,20 +712,36 @@ impl RawInline {
 }
 
 impl Inline {
+    pub fn resolved_by(&self) -> Option<&User> {
+        match &self.resolver {
+            Some(ConfirmedResolver::Resolved(user)) => Some(user),
+            Some(ConfirmedResolver::Open) | None => None,
+        }
+    }
+    pub fn in_review(value: serde_json::Value, review: &Review, viewer: &str) -> Result<Self> {
+        serde_json::from_value::<RawInline>(value)?.checked(review, viewer)
+    }
     pub fn native_key(&self) -> Option<(u64, i64, &str)> {
         if self.path.is_empty() {
             return None;
         }
         Some((self.native_review?, self.native_line?, &self.path))
     }
-    pub fn order(&self) -> (i64, u64) {
-        (
-            self.created_at
-                .as_deref()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .map_or(i64::MAX, |t| t.timestamp_millis()),
-            self.id,
-        )
+    pub(super) fn may_share_thread(&self, other: &Self) -> bool {
+        self.pull_request_review_id == other.pull_request_review_id
+            && (self.path.is_empty() || other.path.is_empty() || self.path == other.path)
+            && self
+                .native_line
+                .zip(other.native_line)
+                .is_none_or(|(a, b)| a == b)
+    }
+    pub fn dated_order(&self) -> Option<(chrono::DateTime<chrono::Utc>, u64)> {
+        let date = chrono::DateTime::parse_from_rfc3339(self.created_at.as_deref()?).ok()?;
+        Some((date.to_utc(), self.id))
+    }
+    fn order(&self) -> (chrono::DateTime<chrono::Utc>, u64) {
+        self.dated_order()
+            .unwrap_or((chrono::DateTime::<chrono::Utc>::MAX_UTC, self.id))
     }
 }
 pub fn inline_roots<'a>(comments: impl Iterator<Item = &'a Inline>) -> HashMap<u64, u64> {
@@ -697,16 +860,32 @@ impl Comments {
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+fn published_anchor(id: u64) -> Option<u64> {
+    let mut review = Review {
+        state: "COMMENT".into(),
+        body: "Feedback".into(),
+        html_url: Some(format!("url#issuecomment-{id}")),
+        ..Review::default()
+    };
+    review.normalize();
+    review.backing_comment_id
+}
+
 #[test]
 fn published_reviews_only_use_anchors_the_status_commands_accept() {
-    for (id, expected) in [(0, None), (MAX_SAFE, Some(MAX_SAFE)), (MAX_SAFE + 1, None)] {
-        let mut review = Review {
-            state: "COMMENT".into(),
-            body: "Feedback".into(),
-            html_url: Some(format!("url#issuecomment-{id}")),
-            ..Review::default()
-        };
-        review.normalize();
-        assert_eq!(review.backing_comment_id, expected);
-    }
+    assert_eq!(
+        published_anchor(9_007_199_254_740_991),
+        Some(9_007_199_254_740_991)
+    );
+}
+
+#[test]
+fn zero_is_not_a_published_review_anchor() {
+    assert_eq!(published_anchor(0), None);
+}
+
+#[test]
+fn published_review_anchors_stop_at_the_safe_integer_limit() {
+    assert_eq!(published_anchor(9_007_199_254_740_992), None);
 }

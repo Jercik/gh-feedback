@@ -91,30 +91,40 @@ pub(super) fn plan(kind: Kind) -> Plan {
 
 pub fn help(kind: Kind) -> String {
     let plan = plan(kind);
-    format!("{} ({})", plan.purpose, plan.preview())
+    format!(
+        "{} ({})",
+        plan.purpose,
+        plan.preview(&plan.finish.preview())
+    )
 }
 
 impl Plan {
-    fn verified_retry(&self) -> String {
-        format!(
-            "After verification, rerun '{}' without --dry-run.",
-            self.name
-        )
+    fn verified_retry(&self, finding: &Finding) -> String {
+        if matches!(self.finish, Finish::Start) && finding.is_inline() {
+            format!(
+                "Before retrying an inline reopen, verify the anchor and resolver in Forgejo; continue only after confirming the conversation is open, someone else resolved it, or resolver reporting is restored. After verification, rerun '{}' without --dry-run.",
+                self.name
+            )
+        } else {
+            format!(
+                "After verification, rerun '{}' without --dry-run.",
+                self.name
+            )
+        }
     }
 
-    fn manual_steps(&self) -> String {
+    fn manual_steps(&self, finding: &Finding) -> String {
         format!(
             "Do not run '{}' again without --dry-run.\n   Finish only the missing steps manually from the intended account: {}",
             self.name,
-            super::manual_steps(self.finish.status())
+            super::manual_steps(self.finish.status(), finding.is_inline())
         )
     }
 
-    fn preview(&self) -> String {
+    fn preview(&self, steps: &str) -> String {
         format!(
             "post or reuse a reply, record and confirm the {} with the review service, then {}",
-            self.noun,
-            self.finish.preview()
+            self.noun, steps
         )
     }
 
@@ -159,10 +169,10 @@ impl Plan {
         let instruction = match &error {
             UpdateError::AccountMismatch(_) => format!(
                 "Inspect the reactions.\n1. {verify}\n2. {conditions}\n3. {}",
-                self.manual_steps()
+                self.manual_steps(finding)
             ),
             UpdateError::Failed(_) | UpdateError::Unchanged(_) => {
-                format!("{verify}\n{conditions}\n{}", self.verified_retry())
+                format!("{verify}\n{conditions}\n{}", self.verified_retry(finding))
             }
         };
         let (landed, reply) = match receipt {
@@ -202,6 +212,24 @@ pub(super) fn dispose(
     message: &str,
     dry_run: bool,
 ) -> Result<()> {
+    execute(
+        forge,
+        item,
+        kind,
+        message,
+        dry_run,
+        |forge, finding, action, rationale| Decision::read(forge, finding, action, rationale),
+    )
+}
+
+fn execute(
+    forge: &Forge,
+    item: &Item,
+    kind: Kind,
+    message: &str,
+    dry_run: bool,
+    lookup: impl for<'a> FnOnce(&Forge, &'a Finding, Kind, &'a str) -> Result<Decision<'a>>,
+) -> Result<()> {
     let id = item.id();
     let plan = plan(kind);
     let finding = item
@@ -210,21 +238,33 @@ pub(super) fn dispose(
     let transition = item.transition(forge)?;
     let access = (plan.check)(id, transition.status())?;
 
-    let decision = Decision::read(forge, &finding, kind, message)?;
+    let prepared = plan.finish.prepare(&transition);
+    let read = || lookup(forge, &finding, kind, message);
+    let (prepared, decision) = match prepared {
+        Ok(prepared) => (prepared, read()?),
+        Err(error) if dry_run => {
+            let decision = read().with_context(||format!("Cannot finish the requested action: {error:#}. Cannot read the current decision"))?;
+            return Err(error.context(format!(
+                "{} Cannot finish the requested action",
+                decision.current_decision()
+            )));
+        }
+        Err(error) => return Err(error),
+    };
     crate::verbose!("{}", decision.current_decision());
     match &decision {
         Decision::Recorded(_) => {
             item.found();
             crate::verbose!(
                 "Recorded with the review service. Remaining actions: {}",
-                plan.finish.preview()
+                prepared.preview()
             );
             if dry_run {
                 crate::verbose!(
                     "If resuming an incomplete decision: {}\n- No unexpected account in a response: {}\n- Unexpected account in a response: {}",
                     verification_requirements(None),
-                    plan.verified_retry(),
-                    plan.manual_steps()
+                    plan.verified_retry(&finding),
+                    plan.manual_steps(&finding)
                 );
             }
         }
@@ -232,7 +272,7 @@ pub(super) fn dispose(
             if let Access::RecordedOnly(reason) = access {
                 bail!(reason(id));
             }
-            item.preview(&plan.preview(), "reply", message);
+            item.preview(&plan.preview(&prepared.preview()), "reply", message);
         }
     }
     if dry_run {
@@ -256,7 +296,7 @@ pub(super) fn dispose(
         }
     };
     crate::verbose!("Finishing the item...");
-    if let Err(error) = plan.finish.apply(&transition) {
+    if let Err(error) = prepared.apply_decision(&finding) {
         return Err(plan.recorded_warning(id, &finding, receipt, error));
     }
     crate::verbose!("{} {kind:?} #{}.", crate::success(), item.id());
@@ -267,7 +307,7 @@ pub(super) fn dispose(
 }
 
 #[cfg(test)]
-const MANUAL_DISMISSAL: &str = "Do not run 'dismiss' again without --dry-run.\n   Finish only the missing steps manually from the intended account: add hooray. Remove your other status reactions (eyes, confused, +1, -1, rocket). Resolve the inline conversation only if it is open, you can tell from Forgejo which findings belong to it, the target is not from vercel and your status on every other non-vercel finding in that conversation is one of: agreed, acknowledged, dismissed.";
+const MANUAL_DISMISSAL: &str = "Do not run 'dismiss' again without --dry-run.\n   Finish only the missing steps manually from the intended account: add hooray. Remove your other status reactions (eyes, confused, +1, -1, rocket).";
 
 #[cfg(test)]
 mod tests {
@@ -282,9 +322,20 @@ mod tests {
     }
 
     #[test]
+    fn inline_dismissal_recovery_requires_an_open_conversation_with_a_verified_anchor() {
+        assert_eq!(
+            plan(Kind::Dismissed)
+                .manual_steps(&finding())
+                .strip_prefix(MANUAL_DISMISSAL)
+                .unwrap(),
+            " Resolve the inline conversation only if you can verify in Forgejo that the snapshot includes every comment, including replies, and anchorId identifies the first comment. Stop if grouping or order is uncertain. Verify in Forgejo that the conversation is open. A null resolver in the snapshot may mean the server omitted it. Resolve only if the target is not from vercel and your status on every other non-vercel finding in that conversation is one of: agreed, acknowledged, dismissed."
+        );
+    }
+
+    #[test]
     fn reopening_after_a_login_correction_clears_other_status_reactions() {
         assert_eq!(
-            plan(Kind::Reopened).manual_steps(),
+            plan(Kind::Reopened).manual_steps(&finding()),
             "Do not run 'reopen' again without --dry-run.\n   Finish only the missing steps manually from the intended account: reopen the conversation if you resolved it, then add eyes. Remove your other status reactions (confused, +1, -1, rocket, hooray)."
         );
     }
@@ -406,6 +457,14 @@ mod standalone {
     }
 
     #[test]
+    fn standalone_reopening_after_a_login_correction_needs_no_conversation_step() {
+        assert_eq!(
+            plan(Kind::Reopened).manual_steps(&comment(-2).service_finding().unwrap()),
+            "Do not run 'reopen' again without --dry-run.\n   Finish only the missing steps manually from the intended account: add eyes. Remove your other status reactions (confused, +1, -1, rocket, hooray)."
+        );
+    }
+
+    #[test]
     fn misplaced_reaction_does_not_advise_repeating_a_recorded_dismissal() {
         let server = MockServer::start();
         let write = server.mock(|when, then| {
@@ -433,10 +492,10 @@ mod standalone {
         );
         assert!(
             warning.contains("landed as 'other' (ID 501), but fgj auth user names 'maintainer'")
-                && warning.contains(&format!(r#"Inspect the reactions.
+                && warning.strip_suffix(MANUAL_DISMISSAL).unwrap().ends_with(r#"Inspect the reactions.
 1. Check claim 01M71ZA6QAKR3HA7G41W0553BP in review 01M71ZA6QAKR3HA7G41W0553BN using 'dismiss 401 --dry-run --verbose' with the original message and any original --repo and --pr options.
 2. Continue only if the check succeeds, the current disposition ID is "D1", and the action and message match. Otherwise, stop and review the finding again.
-3. {MANUAL_DISMISSAL}"#)),
+3. "#),
             "{warning}"
         );
     }
@@ -475,6 +534,270 @@ mod standalone {
         Ok(())
     }
 
+    fn undated_finding(server: &MockServer) -> Item {
+        finding_with_sibling(
+            server,
+            json!({"id":402,"path":"src/a","position":3,"pull_request_review_id":10}),
+        )
+    }
+
+    fn finding_with_sibling(server: &MockServer, sibling: serde_json::Value) -> Item {
+        use crate::{
+            actions::{Source, Thread},
+            model::{ActionId, Inline, Review},
+        };
+        let raw = json!({"id":10,"state":"COMMENT","user":{"id":-2,"login":"forgejo-actions"}});
+        let review: Review = serde_json::from_value(raw.clone()).unwrap();
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v1/repos/owner/repo/pulls/7/reviews/10");
+            then.json_body(raw);
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
+            then.json_body(json!([{"user":{"login":"maintainer"},"content":"hooray"}]));
+        });
+        let records = [
+            json!({"id":401,"user":{"id":-2,"login":"forgejo-actions"},"body":crate::service::FINDING_BODY,"path":"src/a","position":3,"pull_request_review_id":10,"created_at":"2026-01-02T00:00:00Z"}),
+            sibling,
+        ];
+        let comments = records
+            .into_iter()
+            .map(|record| Inline::in_review(record, &review, "maintainer").unwrap())
+            .collect();
+        Item {
+            id: ActionId::new(401).unwrap(),
+            source: Source::Thread(Thread::find(comments, 401).unwrap()),
+        }
+    }
+
+    #[test]
+    fn a_standalone_decision_cannot_mark_a_replacement_claim() {
+        let server = MockServer::start();
+        let item = comment(-2);
+        server.mock(|when,then|{
+            when.method(GET).path("/api/v1/repos/owner/repo/issues/comments/401");
+            then.json_body(json!({"id":401,"issue_url":"https://forge.test/owner/repo/issues/7","user":{"id":-2,"login":"forgejo-actions"},"body":crate::service::FINDING_BODY.replace("01M71ZA6QAKR3HA7G41W0553BP","01M71ZA6QAKR3HA7G41W0553BQ")}));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
+            then.json_body(json!([{"user":{"login":"maintainer"},"content":"hooray"}]));
+        });
+        let writes = server.mock(|when, then| {
+            when.method(POST);
+            then.status(500);
+        });
+        let deletes = server.mock(|when, then| {
+            when.method(DELETE);
+            then.status(500);
+        });
+        let error = execute(
+            &fixture(&server),
+            &item,
+            Kind::Reopened,
+            "Decision",
+            false,
+            |_, _, _, _| Ok(Decision::Recorded(Receipt::Existing { id: "D1".into() })),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("review-service finding on comment #401 changed"),
+            "{error:#}"
+        );
+        writes.assert_calls(0);
+        deletes.assert_calls(0);
+    }
+
+    #[test]
+    fn a_recorded_dismissal_cannot_resolve_a_comment_without_the_claim() {
+        changed_finding(
+            Kind::Dismissed,
+            "Edited comment".into(),
+            serde_json::Value::Null,
+        );
+    }
+
+    #[test]
+    fn a_recorded_dismissal_does_not_mark_a_replacement_claim() {
+        changed_finding(
+            Kind::Dismissed,
+            crate::service::FINDING_BODY
+                .replace("01M71ZA6QAKR3HA7G41W0553BP", "01M71ZA6QAKR3HA7G41W0553BQ"),
+            serde_json::Value::Null,
+        );
+    }
+
+    #[test]
+    fn a_recorded_reopening_cannot_reopen_a_replacement_claim() {
+        changed_finding(
+            Kind::Reopened,
+            crate::service::FINDING_BODY
+                .replace("01M71ZA6QAKR3HA7G41W0553BP", "01M71ZA6QAKR3HA7G41W0553BQ"),
+            json!({"login":"maintainer"}),
+        );
+    }
+
+    fn changed_finding(kind: Kind, body: String, resolver: serde_json::Value) {
+        let server = MockServer::start();
+        let item = finding_with_sibling(
+            &server,
+            json!({"id":402,"path":"src/b","position":3,"pull_request_review_id":10}),
+        );
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v1/settings/api");
+            then.json_body(json!({"max_response_items":100}));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v1/repos/owner/repo/pulls/7/reviews");
+            then.header("X-Total-Count", "1").json_body(
+                json!([{"id":10,"state":"COMMENT","user":{"id":-2,"login":"forgejo-actions"}}]),
+            );
+        });
+        server.mock(|when,then|{
+            when.method(GET).path("/api/v1/repos/owner/repo/pulls/7/reviews/10/comments");
+            then.json_body(json!([{"id":401,"user":{"id":-2,"login":"forgejo-actions"},"body":body,"path":"src/a","position":3,"pull_request_review_id":10,"created_at":"2026-01-02T00:00:00Z","resolver":resolver}]));
+        });
+        let reactions = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v1/repos/owner/repo/issues/comments/401/reactions")
+                .json_body(json!({"content":"hooray"}));
+            then.status(204);
+        });
+        let writes = server.mock(|when, then| {
+            when.method(POST);
+            then.status(500);
+        });
+        let deletes = server.mock(|when, then| {
+            when.method(DELETE);
+            then.status(500);
+        });
+        let error = execute(
+            &fixture(&server),
+            &item,
+            kind,
+            "Decision",
+            false,
+            |_, _, _, _| Ok(Decision::Recorded(Receipt::Existing { id: "D1".into() })),
+        )
+        .unwrap_err();
+        let warning = error.to_string();
+        assert!(
+            warning.contains("disposition was already recorded")
+                && warning.contains("review-service finding on inline comment #401 changed")
+                && warning.contains("current disposition ID is \"D1\""),
+            "{warning}"
+        );
+        reactions.assert_calls(0);
+        writes.assert_calls(0);
+        deletes.assert_calls(0);
+    }
+
+    #[test]
+    fn reopening_checks_the_owned_anchor_before_service_access_or_writes() {
+        let server = MockServer::start();
+        let item = finding_with_sibling(
+            &server,
+            json!({"id":9007199254740992_u64,"path":"src/a","position":3,"pull_request_review_id":10,"created_at":"2026-01-01T00:00:00Z","resolver":{"login":"maintainer"}}),
+        );
+        let post = server.mock(|when, then| {
+            when.method(POST);
+            then.status(500);
+        });
+        let delete = server.mock(|when, then| {
+            when.method(DELETE);
+            then.status(500);
+        });
+        let error = execute(
+            &fixture(&server),
+            &item,
+            Kind::Reopened,
+            "New evidence",
+            false,
+            |_, _, _, _| panic!("unexpected service access"),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Invalid conversation anchor #9007199254740992"),
+            "{error:#}"
+        );
+        post.assert_calls(0);
+        delete.assert_calls(0);
+    }
+
+    #[test]
+    fn reopening_refuses_an_undated_sibling_before_service_access_or_writes() {
+        let server = MockServer::start();
+        let item = undated_finding(&server);
+        let post = server.mock(|when, then| {
+            when.method(POST);
+            then.status(500);
+        });
+        let delete = server.mock(|when, then| {
+            when.method(DELETE);
+            then.status(500);
+        });
+        let error = execute(
+            &fixture(&server),
+            &item,
+            Kind::Reopened,
+            "New evidence",
+            false,
+            |_, _, _, _| panic!("unexpected service access"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Cannot verify the first comment: missing or invalid created_at on #402. Check that comment in Forgejo before retrying"
+        );
+        post.assert_calls(0);
+        delete.assert_calls(0);
+    }
+
+    #[test]
+    fn reopening_preview_reports_a_matching_decision_even_when_ownership_is_unknown() {
+        let server = MockServer::start();
+        let item = undated_finding(&server);
+        let error = execute(
+            &fixture(&server),
+            &item,
+            Kind::Reopened,
+            "New evidence",
+            true,
+            |_, _, _, _| Ok(Decision::Recorded(Receipt::Existing { id: "D1".into() })),
+        )
+        .unwrap_err();
+        assert_eq!(
+            format!("{error:#}"),
+            r#"Current disposition "D1" matches the requested action and message. Cannot finish the requested action: Cannot verify the first comment: missing or invalid created_at on #402. Check that comment in Forgejo before retrying"#
+        );
+    }
+
+    #[test]
+    fn reopening_preview_preserves_the_ordering_error_when_the_lookup_fails() {
+        let server = MockServer::start();
+        let item = undated_finding(&server);
+        let error = execute(
+            &fixture(&server),
+            &item,
+            Kind::Reopened,
+            "New evidence",
+            true,
+            |_, _, _, _| anyhow::bail!("service unavailable"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            format!("{error:#}"),
+            "Cannot finish the requested action: Cannot verify the first comment: missing or invalid created_at on #402. Check that comment in Forgejo before retrying. Cannot read the current decision: service unavailable"
+        );
+    }
+
     #[test]
     fn recovery_rejects_an_invalid_reply_id_in_a_complete_listing() {
         let server = MockServer::start();
@@ -492,37 +815,36 @@ mod standalone {
     }
 
     #[test]
-    fn recovery_rejects_a_zero_id_even_when_it_sorts_before_the_finding() {
+    fn recovery_rejects_an_oversized_inline_reply_id() {
         use crate::{
             actions::{Source, Thread},
-            model::{RawInline, Review},
+            model::{Inline, Review},
         };
-        let server = MockServer::start();
+        const UNUSED_API: &str = "not a url";
         let review = Review {
             id: 10,
             ..Review::default()
         };
-        let records:Vec<RawInline>=serde_json::from_value(json!([
-            {"id":0,"user":{"login":"maintainer"},"body":"<!-- gh-feedback:reply-to:201 -->\n\nNew evidence","path":"src/a","position":3,"pull_request_review_id":10},
-            {"id":201,"body":"Please fix","path":"src/a","position":3,"pull_request_review_id":10}
-        ])).unwrap();
+        let records = [
+            json!({"id":9007199254740992_u64,"user":{"login":"maintainer"},"body":"<!-- gh-feedback:reply-to:201 -->\n\nNew evidence","path":"src/a","position":3,"pull_request_review_id":10}),
+            json!({"id":201,"body":"Please fix","path":"src/a","position":3,"pull_request_review_id":10}),
+        ];
+        let invalid: Vec<_> = records
+            .into_iter()
+            .map(|record| Inline::in_review(record, &review, "maintainer").unwrap())
+            .collect();
+
         let item = Item {
             id: crate::model::ActionId::new(201).unwrap(),
-            source: Source::Thread(
-                Thread::find(
-                    records
-                        .into_iter()
-                        .map(|record| record.normalize(&review, "maintainer"))
-                        .collect(),
-                    201,
-                )
-                .unwrap(),
-            ),
+            source: Source::Thread(Thread::find(invalid, 201).unwrap()),
         };
-        let error = item.own_replies(&fixture(&server)).err().unwrap();
+        let error = item
+            .own_replies(&crate::forge::fixture_at(UNUSED_API.into()))
+            .err()
+            .unwrap();
         assert_eq!(
             format!("{error:#}"),
-            "invalid existing inline reply: invalid reply ID 0 (expected 1..=9007199254740991)"
+            "invalid existing inline reply: invalid reply ID 9007199254740992 (expected 1..=9007199254740991)"
         );
     }
 
@@ -546,5 +868,187 @@ mod standalone {
     fn a_human_copy_cannot_dismiss_a_claim() {
         let item = comment(5);
         assert_eq!(item.service_finding(), None);
+    }
+
+    #[test]
+    fn a_standalone_decision_stops_when_status_reactions_change_while_recording() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let server = MockServer::start();
+        let item = comment(-2);
+        let first = AtomicBool::new(true);
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v1/repos/owner/repo/issues/comments/401");
+            then.json_body(json!({"id":401,"issue_url":"https://forge.test/owner/repo/issues/7","user":{"id":-2,"login":"forgejo-actions"},"body":crate::service::FINDING_BODY}));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
+            then.respond_with(move |_| {
+                let data = if first.swap(false, Ordering::Relaxed) {
+                    json!([])
+                } else {
+                    json!([{"user":{"login":"maintainer"},"content":"rocket"}])
+                };
+                ureq::http::Response::new(data.to_string()).into()
+            });
+        });
+        let writes = server.mock(|when, then| {
+            when.method(POST);
+            then.status(500);
+        });
+        let deletes = server.mock(|when, then| {
+            when.method(DELETE);
+            then.status(500);
+        });
+        let error = execute(
+            &fixture(&server),
+            &item,
+            Kind::Dismissed,
+            "Decision",
+            false,
+            |_, _, _, _| Ok(Decision::Recorded(Receipt::Existing { id: "D1".into() })),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("changed while recording the decision"),
+            "{error:#}"
+        );
+        writes.assert_calls(0);
+        deletes.assert_calls(0);
+    }
+
+    #[test]
+    fn an_inline_dismissal_stops_when_status_reactions_change_while_recording() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let server = MockServer::start();
+        let first = AtomicBool::new(true);
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
+            then.respond_with(move |_| {
+                let data = if first.swap(false, Ordering::Relaxed) {
+                    json!([])
+                } else {
+                    json!([{"user":{"login":"maintainer"},"content":"rocket"}])
+                };
+                ureq::http::Response::new(data.to_string()).into()
+            });
+        });
+        let item = finding_with_sibling(
+            &server,
+            json!({"id":402,"path":"src/b","position":3,"pull_request_review_id":10}),
+        );
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v1/settings/api");
+            then.json_body(json!({"max_response_items":100}));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v1/repos/owner/repo/pulls/7/reviews");
+            then.header("X-Total-Count", "1").json_body(
+                json!([{"id":10,"state":"COMMENT","user":{"id":-2,"login":"forgejo-actions"}}]),
+            );
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v1/repos/owner/repo/pulls/7/reviews/10/comments");
+            then.json_body(json!([{"id":401,"user":{"id":-2,"login":"forgejo-actions"},"body":crate::service::FINDING_BODY,"path":"src/a","position":3,"pull_request_review_id":10,"created_at":"2026-01-02T00:00:00Z","resolver":null}]));
+        });
+        let writes = server.mock(|when, then| {
+            when.method(POST);
+            then.status(500);
+        });
+        let deletes = server.mock(|when, then| {
+            when.method(DELETE);
+            then.status(500);
+        });
+        let error = execute(
+            &fixture(&server),
+            &item,
+            Kind::Dismissed,
+            "Decision",
+            false,
+            |_, _, _, _| Ok(Decision::Recorded(Receipt::Existing { id: "D1".into() })),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("changed while recording the decision"),
+            "{error:#}"
+        );
+        writes.assert_calls(0);
+        deletes.assert_calls(0);
+    }
+
+    #[test]
+    fn an_inline_dismissal_skips_resolution_when_status_changes_after_writing_reactions() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let server = MockServer::start();
+        let reads = AtomicUsize::new(0);
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
+            then.respond_with(move |_| {
+                let n = reads.fetch_add(1, Ordering::Relaxed);
+                let data = if n < 2 {
+                    json!([])
+                } else {
+                    json!([{"user":{"login":"maintainer"},"content":"eyes"}])
+                };
+                ureq::http::Response::new(data.to_string()).into()
+            });
+        });
+        let item = finding_with_sibling(
+            &server,
+            json!({"id":402,"path":"src/b","position":3,"pull_request_review_id":10}),
+        );
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v1/settings/api");
+            then.json_body(json!({"max_response_items":100}));
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v1/repos/owner/repo/pulls/7/reviews");
+            then.header("X-Total-Count", "1").json_body(
+                json!([{"id":10,"state":"COMMENT","user":{"id":-2,"login":"forgejo-actions"}}]),
+            );
+        });
+        server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/v1/repos/owner/repo/pulls/7/reviews/10/comments");
+            then.json_body(json!([{"id":401,"user":{"id":-2,"login":"forgejo-actions"},"body":crate::service::FINDING_BODY,"path":"src/a","position":3,"pull_request_review_id":10,"created_at":"2026-01-02T00:00:00Z","resolver":null}]));
+        });
+        let reaction_write = server.mock(|when, then| {
+            when.method(POST)
+                .path("/api/v1/repos/owner/repo/issues/comments/401/reactions")
+                .json_body(json!({"content":"hooray"}));
+            then.status(201)
+                .json_body(json!({"user":{"login":"maintainer"},"content":"hooray"}));
+        });
+        let resolution = server.mock(|when, then| {
+            when.path_includes("/resolution");
+            then.status(500);
+        });
+        let error = execute(
+            &fixture(&server),
+            &item,
+            Kind::Dismissed,
+            "Decision",
+            false,
+            |_, _, _, _| Ok(Decision::Recorded(Receipt::Existing { id: "D1".into() })),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("instead of settled; skipped resolving its conversation"),
+            "{error:#}"
+        );
+        reaction_write.assert_calls(1);
+        resolution.assert_calls(0);
     }
 }

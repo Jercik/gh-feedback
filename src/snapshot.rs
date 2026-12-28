@@ -6,32 +6,20 @@ use crate::{
     },
 };
 use anyhow::Result;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-fn conversations(comments: Vec<Inline>) -> Vec<Conversation> {
-    let mut groups = HashMap::new();
-    for comment in comments {
-        let key = comment
-            .native_key()
-            .map(|(review, line, path)| (review, line, path.to_owned()))
-            .ok_or(comment.id);
-        groups.entry(key).or_insert_with(Vec::new).push(comment);
-    }
-    let mut result: Vec<_> = groups
-        .into_values()
-        .map(|mut comments| {
-            comments.sort_by_key(Inline::order);
-            let anchor = comments
-                .first()
-                .expect("every conversation group holds a comment");
+pub(crate) fn conversations(comments: Vec<Inline>) -> Vec<Conversation> {
+    let mut result: Vec<_> = crate::model::groups(comments)
+        .map(|group| {
+            let anchor = group.first();
             Conversation {
                 review_id: anchor.pull_request_review_id,
                 path: anchor.path.clone(),
                 side: anchor.side,
                 display_line: anchor.display_line,
                 anchor_id: anchor.id,
-                resolver: anchor.resolver.clone(),
-                comments,
+                resolver: anchor.resolved_by().cloned(),
+                comments: group.into_comments(),
             }
         })
         .collect();
@@ -151,8 +139,7 @@ pub fn snapshot(forge: &Forge, requested: Option<&str>) -> Result<Snapshot> {
     let limit = forge.limit()?;
     let (first_pull, first, _) = pass(forge, viewer, 1)?;
     let (pull, comments, mut diagnostics) = pass(forge, viewer, 2)?;
-    let stable =
-        pull == first_pull && serde_json::to_value(&comments)? == serde_json::to_value(first)?;
+    let stable = pull == first_pull && comments == first;
     if !stable {
         diagnostics
             .push("snapshot unstable: two complete passes differ; rerun until exit 0".into());

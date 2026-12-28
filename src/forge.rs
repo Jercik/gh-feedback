@@ -1,6 +1,10 @@
+mod receipt_authors;
 use crate::{
-    model::{Inline, Issue, MAX_SAFE, Pull, RawInline, Reaction, ReplyRef, Review},
-    tools,
+    model::{
+        ActionId, ConfirmedResolver, Inline, Issue, MAX_SAFE, Pull, Reaction, ReplyRef, Review,
+        User, object_record,
+    },
+    strict_json, tools,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::de::DeserializeOwned;
@@ -103,6 +107,50 @@ fn distinct_records_sorted_by_id<T: PartialEq>(
     Ok(by_id.into_values().collect())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Anchor {
+    pub review: u64,
+    pub comment: ActionId,
+}
+
+#[derive(Clone, Copy)]
+pub enum Resolution {
+    Resolve,
+    Reopen,
+}
+
+object_record! {
+    "expected a comment object";
+    struct Receipt {
+        #[serde(rename = "user")]
+        _user: Option<User>,
+        id: u64,
+        pull_request_review_id: u64,
+        resolver: ConfirmedResolver,
+    }
+}
+
+impl Resolution {
+    fn verify(&self, anchor: Anchor, bytes: &[u8]) -> Result<()> {
+        let data = strict_json::read(bytes)?;
+        let receipt: Receipt = serde_json::from_value(data)?;
+        ensure!(
+            receipt.id == anchor.comment.get() && receipt.pull_request_review_id == anchor.review,
+            "Forgejo did not confirm the requested anchor"
+        );
+        let confirmed = match (self, receipt.resolver) {
+            (Self::Resolve, ConfirmedResolver::Resolved(user)) => user.identifiable(),
+            (Self::Reopen, ConfirmedResolver::Open) => true,
+            (Self::Resolve, ConfirmedResolver::Open)
+            | (Self::Reopen, ConfirmedResolver::Resolved(_)) => false,
+        };
+        ensure!(
+            confirmed,
+            "Forgejo did not confirm the requested resolver state"
+        );
+        Ok(())
+    }
+}
 pub struct Forge {
     pub host: String,
     pub slug: String,
@@ -136,6 +184,7 @@ enum Request<'a> {
     Get,
     Post { body: &'a Value, viewer: &'a str },
     Delete { body: &'a Value, viewer: &'a str },
+    Resolution { anchor: Anchor, change: Resolution },
 }
 
 #[derive(Debug)]
@@ -171,17 +220,56 @@ impl Request<'_> {
     fn method(&self) -> &'static str {
         match self {
             Self::Get => "GET",
-            Self::Post { .. } => "POST",
-            Self::Delete { .. } => "DELETE",
+            Self::Post { .. }
+            | Self::Resolution {
+                change: Resolution::Resolve,
+                ..
+            } => "POST",
+            Self::Delete { .. }
+            | Self::Resolution {
+                change: Resolution::Reopen,
+                ..
+            } => "DELETE",
         }
     }
-    fn wrong_author<'a>(&'a self, data: &'a Value) -> Option<(&'a str, &'a str)> {
+    fn unchanged(self, status: ureq::http::StatusCode) -> bool {
+        use ureq::http::StatusCode;
+        match self {
+            Self::Resolution { .. } => matches!(
+                status,
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::LOCKED
+            ),
+            Self::Get | Self::Post { .. } | Self::Delete { .. } => status.is_client_error(),
+        }
+    }
+
+    fn wrong_author<'a>(
+        &'a self,
+        evidence: AuthorEvidence<'a>,
+    ) -> Option<(std::borrow::Cow<'a, str>, &'a str)> {
         let (Self::Post { viewer, .. } | Self::Delete { viewer, .. }) = self else {
             return None;
         };
-        let author = data.pointer("/user/login")?.as_str()?;
-        (author != *viewer).then_some((author, viewer))
+        let login = match evidence {
+            AuthorEvidence::Parsed(value) => {
+                let login = value.pointer("/user/login")?.as_str()?;
+                (login != *viewer).then_some(std::borrow::Cow::Borrowed(login))?
+            }
+            AuthorEvidence::Unconfirmed(body) => {
+                let login = receipt_authors::unconfirmed_authors(body)
+                    .into_iter()
+                    .find(|author| author.as_str() != *viewer)?;
+                std::borrow::Cow::Owned(login)
+            }
+        };
+        Some((login, viewer))
     }
+}
+
+#[derive(Clone, Copy)]
+enum AuthorEvidence<'a> {
+    Parsed(&'a Value),
+    Unconfirmed(&'a [u8]),
 }
 
 enum Confirmation {
@@ -215,35 +303,34 @@ impl<'a> Hop<'a> {
         mut response: ureq::http::Response<ureq::Body>,
     ) -> Result<Step<'a>, UpdateError> {
         let attempt = self.attempt;
+        if let Request::Resolution { anchor, change } = attempt.original {
+            return self.resolution(response, anchor, change);
+        }
         let redirect = self.redirected(&response);
         let status = response.status();
         let method = attempt.current().method();
         let target = attempt.label();
         let failed = |error| attempt.request_error(Evidence::Response(status), error);
-        let body = if matches!(attempt.original, Request::Get) && !matches!(redirect, Ok(None)) {
-            String::new()
-        } else {
-            response
-                .body_mut()
-                .with_config()
-                .limit(u64::MAX)
-                .read_to_string()
-                .with_context(|| {
-                    format!(
-                        "Forgejo {method} {target} ({}): could not read response body",
-                        status.as_u16()
-                    )
-                })
-                .map_err(failed)?
-        };
-        let parsed = if body.is_empty() {
-            Ok(Value::Null)
-        } else {
-            serde_json::from_str::<Value>(&body)
-        };
-        if let Ok(data) = &parsed {
-            attempt.check_receipt(status, data)?;
+        let mut body = Vec::new();
+        if !matches!(attempt.original, Request::Get) || matches!(redirect, Ok(None)) {
+            use std::io::Read;
+            let mut reader = response.body_mut().as_reader();
+            if let Err(error) = reader.read_to_end(&mut body) {
+                attempt.inspect_author(status, AuthorEvidence::Unconfirmed(&body))?;
+                return Err(failed(anyhow::Error::from(error).context(format!(
+                    "Forgejo {method} {target} ({}): could not read response body",
+                    status.as_u16()
+                ))));
+            }
         }
+        let parsed = strict_json::read(if body.is_empty() { b"null" } else { &body });
+        attempt.inspect_author(
+            status,
+            match &parsed {
+                Ok(value) => AuthorEvidence::Parsed(value),
+                Err(_) => AuthorEvidence::Unconfirmed(&body),
+            },
+        )?;
         if !status.is_success() {
             if let Some(next) = redirect
                 .with_context(|| {
@@ -253,7 +340,15 @@ impl<'a> Hop<'a> {
             {
                 return Ok(Step::Follow(next));
             }
-            return Err(failed(attempt.rejection(status, &body)));
+            return Err(failed(
+                attempt.rejection(status, &String::from_utf8_lossy(&body)),
+            ));
+        }
+        let data = parsed
+            .with_context(|| format!("Forgejo {method} {target}: invalid JSON"))
+            .map_err(failed)?;
+        if let Some(message) = attempt.incomplete(status) {
+            return Err(attempt.request_error(Evidence::Unconfirmed, anyhow::anyhow!(message)));
         }
         if status == ureq::http::StatusCode::NO_CONTENT {
             return Ok(Step::Complete(None));
@@ -263,9 +358,6 @@ impl<'a> Hop<'a> {
                 "Forgejo GET {target}: empty response instead of JSON"
             )));
         }
-        let data = parsed
-            .with_context(|| format!("Forgejo {method} {target}: invalid JSON"))
-            .map_err(failed)?;
         let total = response
             .headers()
             .get("X-Total-Count")
@@ -274,6 +366,47 @@ impl<'a> Hop<'a> {
         Ok(Step::Complete(Some(Response { data, total })))
     }
 
+    fn resolution(
+        &self,
+        mut response: ureq::http::Response<ureq::Body>,
+        anchor: Anchor,
+        change: Resolution,
+    ) -> Result<Step<'a>, UpdateError> {
+        use std::io::Read;
+        let status = response.status();
+        let attempt = self.attempt;
+        let failed = |error| attempt.request_error(Evidence::Response(status), error);
+        let target = attempt.label();
+        if status == ureq::http::StatusCode::OK {
+            let bytes = response
+                .body_mut()
+                .read_to_vec()
+                .with_context(|| format!("Cannot read response for {target}"))
+                .map_err(failed)?;
+            change
+                .verify(anchor, &bytes)
+                .with_context(|| format!("Invalid resolution receipt for {target}"))
+                .map_err(failed)?;
+            return Ok(Step::Complete(None));
+        }
+        let mut body = Vec::new();
+        response
+            .body_mut()
+            .as_reader()
+            .take(2000)
+            .read_to_end(&mut body)
+            .with_context(|| {
+                format!(
+                    "Forgejo {} {target} ({}): could not read response body",
+                    attempt.original.method(),
+                    status.as_u16()
+                )
+            })
+            .map_err(failed)?;
+        Err(failed(
+            attempt.rejection(status, &String::from_utf8_lossy(&body)),
+        ))
+    }
     fn redirected(&self, response: &ureq::http::Response<ureq::Body>) -> Result<Option<Self>> {
         let from = &self.url;
         let current = match (response.status().as_u16(), self.attempt.current()) {
@@ -349,7 +482,7 @@ impl<'a> Attempt<'a> {
         let uncertain = self.is_followup_read()
             || match evidence {
                 Evidence::NotSent => false,
-                Evidence::Response(status) => !status.is_client_error(),
+                Evidence::Response(status) => !self.original.unchanged(status),
                 Evidence::Unconfirmed => true,
             };
         if !uncertain {
@@ -360,7 +493,7 @@ impl<'a> Attempt<'a> {
                 "Check the item before retrying: the POST may already have landed."
             }
             Request::Delete { .. } => "Check the resulting reactions before retrying.",
-            Request::Get => return UpdateError::Failed(error),
+            Request::Get | Request::Resolution { .. } => return UpdateError::Failed(error),
         };
         UpdateError::Failed(anyhow::anyhow!(
             "{}. {advice}",
@@ -369,12 +502,19 @@ impl<'a> Attempt<'a> {
     }
 
     fn rejection(&self, status: ureq::http::StatusCode, body: &str) -> anyhow::Error {
-        let mut message = format!(
-            "Forgejo {} {} failed ({})",
-            self.current().method(),
-            self.label(),
-            status.as_u16()
-        );
+        let mut message = match self.original {
+            Request::Resolution { .. } => format!(
+                "Forgejo did not confirm the conversation update for {} ({})",
+                self.path,
+                status.as_u16()
+            ),
+            Request::Get | Request::Post { .. } | Request::Delete { .. } => format!(
+                "Forgejo {} {} failed ({})",
+                self.current().method(),
+                self.label(),
+                status.as_u16()
+            ),
+        };
         if matches!(self.target, Target::Original) && !body.is_empty() {
             message.push_str(": ");
             message.extend(body.chars().take(500));
@@ -386,39 +526,52 @@ impl<'a> Attempt<'a> {
         }
     }
 
-    fn check_receipt(
-        &self,
-        status: ureq::http::StatusCode,
-        data: &Value,
-    ) -> Result<(), UpdateError> {
+    fn incomplete(&self, status: ureq::http::StatusCode) -> Option<String> {
         let method = self.original.method();
-        let confirmation = if !status.is_success() {
-            Confirmation::Rejected(status)
-        } else if self.is_followup_read() {
-            Confirmation::Unconfirmed(format!("A redirected GET cannot confirm the {method}."))
+        if self.is_followup_read() {
+            Some(format!("A redirected GET cannot confirm the {method}."))
         } else if matches!(
             status,
             ureq::http::StatusCode::ACCEPTED | ureq::http::StatusCode::PARTIAL_CONTENT
         ) {
-            Confirmation::Unconfirmed(format!(
+            Some(format!(
                 "Forgejo {method} {} returned {status} without confirming completion.",
                 self.path
             ))
         } else {
-            Confirmation::Confirmed
+            None
+        }
+    }
+
+    fn inspect_author(
+        &self,
+        status: ureq::http::StatusCode,
+        evidence: AuthorEvidence<'_>,
+    ) -> Result<(), UpdateError> {
+        let Some((login, viewer)) = self.original.wrong_author(evidence) else {
+            return Ok(());
         };
-        if let Some((login, viewer)) = self.original.wrong_author(data) {
-            return Err(self.account_mismatch(
-                confirmation,
-                login,
-                viewer,
-                data.get("id").and_then(Value::as_u64),
-            ));
-        }
-        if let Confirmation::Unconfirmed(message) = confirmation {
-            return Err(self.request_error(Evidence::Unconfirmed, anyhow::anyhow!(message)));
-        }
-        Ok(())
+        let confirmation = if !status.is_success() {
+            Confirmation::Rejected(status)
+        } else if matches!(evidence, AuthorEvidence::Unconfirmed(_)) {
+            Confirmation::Unconfirmed(format!(
+                "Forgejo {} {} returned an invalid receipt.",
+                self.original.method(),
+                self.path
+            ))
+        } else {
+            self.incomplete(status)
+                .map_or(Confirmation::Confirmed, Confirmation::Unconfirmed)
+        };
+        Err(self.account_mismatch(
+            confirmation,
+            &login,
+            viewer,
+            match evidence {
+                AuthorEvidence::Unconfirmed(_) => None,
+                AuthorEvidence::Parsed(value) => value.get("id").and_then(Value::as_u64),
+            },
+        ))
     }
 
     fn account_mismatch(
@@ -469,6 +622,38 @@ impl<'a> Attempt<'a> {
 }
 
 impl Api {
+    const REQUEST_BUDGET: Duration = Duration::from_secs(15);
+
+    fn endpoint(&self, path: &str) -> Result<Url> {
+        Ok(Url::parse(&self.base)?.join(path)?)
+    }
+
+    fn builder(method: &str, url: &Url, token: Option<&str>) -> ureq::http::request::Builder {
+        let request = ureq::http::Request::builder()
+            .method(method)
+            .uri(url.as_str())
+            .header("Accept", "application/json");
+        match token {
+            Some(token) => request.header("Authorization", format!("token {token}")),
+            None => request,
+        }
+    }
+
+    fn update_resolution(
+        &self,
+        pull: &str,
+        anchor: Anchor,
+        change: Resolution,
+    ) -> Result<(), UpdateError> {
+        let path = format!(
+            "{pull}/reviews/{}/comments/{}/resolution",
+            anchor.review,
+            anchor.comment.get()
+        );
+        self.request(&path, Request::Resolution { anchor, change })
+            .map(drop)
+    }
+
     fn new(host: String) -> Self {
         let agent = ureq::Agent::config_builder()
             .proxy(None)
@@ -532,13 +717,11 @@ impl Api {
         deadline: std::time::Instant,
     ) -> Result<ureq::http::Response<ureq::Body>, SendFailure> {
         let exchange = hop.attempt.current();
-        let mut request = ureq::http::Request::builder()
-            .method(exchange.method())
-            .uri(hop.url.as_str())
-            .header("Accept", "application/json");
-        if hop.same_origin {
-            request = request.header("Authorization", format!("token {token}"));
-        }
+        let request = Self::builder(
+            exchange.method(),
+            &hop.url,
+            hop.same_origin.then_some(token),
+        );
         let timeout = deadline
             .checked_duration_since(std::time::Instant::now())
             .context("Request deadline expired before sending this request.")
@@ -557,10 +740,10 @@ impl Api {
                         .map_err(SendFailure::not_sent)?,
                     timeout,
                 ),
-            Request::Get => self.transmit(
+            Request::Get | Request::Resolution { .. } => self.transmit(
                 request
                     .body(())
-                    .context("Cannot prepare the read")
+                    .context("Cannot prepare the request")
                     .map_err(SendFailure::not_sent)?,
                 timeout,
             ),
@@ -575,8 +758,8 @@ impl Api {
                 path,
                 target: Target::Original,
             },
-            url: Url::parse(&self.base)
-                .and_then(|base| base.join(path))
+            url: self
+                .endpoint(path)
                 .with_context(initial)
                 .map_err(UpdateError::Unchanged)?,
             same_origin: true,
@@ -585,19 +768,23 @@ impl Api {
             .token()
             .with_context(initial)
             .map_err(UpdateError::Unchanged)?;
-        const REQUEST_BUDGET: Duration = Duration::from_secs(15);
-        let deadline = std::time::Instant::now() + REQUEST_BUDGET;
+        let deadline = std::time::Instant::now() + Self::REQUEST_BUDGET;
         let mut count = 0;
         loop {
             let attempt = hop.attempt;
             let response = self.send(&hop, token, deadline).map_err(|send| {
                 attempt.request_error(
                     send.evidence,
-                    send.error.context(format!(
-                        "Forgejo {} {} failed",
-                        attempt.current().method(),
-                        attempt.label()
-                    )),
+                    send.error.context(match attempt.current() {
+                        Request::Resolution { .. } => {
+                            format!("Forgejo resolution request failed for {path}")
+                        }
+                        Request::Get | Request::Post { .. } | Request::Delete { .. } => format!(
+                            "Forgejo {} {} failed",
+                            attempt.current().method(),
+                            attempt.label()
+                        ),
+                    }),
                 )
             })?;
             match hop.receive(response)? {
@@ -670,22 +857,36 @@ impl Api {
                 .append_pair("page", &page.to_string())
                 .append_pair("limit", &limit.to_string())
                 .finish();
-            let response = self.get(&format!("{path}?{args}"))?;
+            let route = format!("{path}?{args}");
+            let response = self.get(&route)?;
             count = count.max(response.count(path)?);
             ensure!(
                 response.data.is_array(),
                 "Forgejo {path}: expected a JSON array"
             );
-            records.extend(
-                serde_json::from_value::<Vec<T>>(response.data)
-                    .with_context(|| format!("GET {path}"))?,
-            );
+            records.extend(decode_records::<T>(response.data, &route)?);
             if page >= count.div_ceil(limit) {
                 return Ok((count, records));
             }
         }
         bail!("Forgejo {path}: pagination exceeded 1000 pages")
     }
+}
+fn record<T: DeserializeOwned>(data: Value, route: &str) -> Result<T> {
+    serde_json::from_value(data).map_err(|error| anyhow::anyhow!("GET {route}: {error}"))
+}
+fn decode_records<T: DeserializeOwned>(data: Value, route: &str) -> Result<Vec<T>> {
+    let Value::Array(items) = data else {
+        bail!("GET {route}: expected a JSON array")
+    };
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(index, item)| {
+            serde_json::from_value(item)
+                .map_err(|error| anyhow::anyhow!("GET {route}, record {}: {error}", index + 1))
+        })
+        .collect()
 }
 fn select(pulls: &[Pull], branch: &str, slug: &str) -> Result<u64> {
     let mut matched = Vec::new();
@@ -768,8 +969,13 @@ impl Forge {
     fn pull_path(&self) -> String {
         format!("repos/{}/pulls/{}", self.slug, self.pr)
     }
+    pub fn update_resolution(&self, anchor: Anchor, change: Resolution) -> Result<(), UpdateError> {
+        self.api
+            .update_resolution(&self.pull_path(), anchor, change)
+    }
     pub fn pull(&self) -> Result<Pull> {
-        let pull: Pull = serde_json::from_value(self.api.get(&self.pull_path())?.data)?;
+        let route = self.pull_path();
+        let pull: Pull = record(self.api.get(&route)?.data, &route)?;
         ensure!(
             pull.number == self.pr,
             "Forgejo returned a different pull request"
@@ -795,7 +1001,15 @@ impl Forge {
             !data.is_null(),
             "Forgejo GET {route}: missing JSON response"
         );
-        Ok(serde_json::from_value(data)?)
+        record(data, &route)
+    }
+    pub fn published_actions_review(&self, id: u64) -> Result<Review> {
+        let review = self.review(id)?;
+        ensure!(
+            review.id == id && review.is_published_actions_review(),
+            "Error: Could not confirm review #{id} as a published Actions review."
+        );
+        Ok(review)
     }
     pub fn inline<'a>(
         &self,
@@ -806,16 +1020,16 @@ impl Forge {
         for review in reviews {
             let route = format!("{}/reviews/{}/comments", self.pull_path(), review.id);
             let data = self.api.get(&route)?.data;
-            ensure!(
-                data.is_null() || data.is_array(),
-                "GET {route}: expected a JSON array or null"
-            );
-            let raw: Option<Vec<RawInline>> = serde_json::from_value(data)?;
-            comments.extend(
-                raw.into_iter()
-                    .flatten()
-                    .map(|r| r.normalize(review, viewer)),
-            );
+            let items = match data {
+                Value::Null => continue,
+                Value::Array(items) => items,
+                _ => bail!("GET {route}: expected a JSON array or null"),
+            };
+            for (index, item) in items.into_iter().enumerate() {
+                comments.push(Inline::in_review(item, review, viewer).map_err(|error| {
+                    anyhow::anyhow!("GET {route}, record {}: {error:#}", index + 1)
+                })?);
+            }
         }
         distinct_records_sorted_by_id(comments, "inline comment", |c| c.id)
     }
@@ -826,14 +1040,11 @@ impl Forge {
         format!("repos/{}/issues/{}/comments", self.slug, self.pr)
     }
     pub fn issue(&self, id: u64) -> Result<Option<Issue>> {
-        let Some(response) = optional(
-            self.api
-                .read(&format!("repos/{}/issues/comments/{id}", self.slug)),
-        )?
-        .flatten() else {
+        let route = format!("repos/{}/issues/comments/{id}", self.slug);
+        let Some(response) = optional(self.api.read(&route))?.flatten() else {
             return Ok(None);
         };
-        let comment: Option<Issue> = serde_json::from_value(response.data)?;
+        let comment: Option<Issue> = record(response.data, &route)?;
         Ok(comment.filter(|c| {
             c.id == id
                 && [c.pull_request_url.as_ref(), c.issue_url.as_ref()]
@@ -856,9 +1067,12 @@ impl Forge {
             response.data.is_null() || response.data.is_array(),
             "GET {route}: expected a JSON array or null"
         );
-        let raw: Option<Vec<Issue>> = serde_json::from_value(response.data)?;
-        let comments =
-            distinct_records_sorted_by_id(raw.unwrap_or_default(), "PR comment", |c| c.id)?;
+        let raw = if response.data.is_null() {
+            Vec::new()
+        } else {
+            decode_records::<Issue>(response.data, &route)?
+        };
+        let comments = distinct_records_sorted_by_id(raw, "PR comment", |c| c.id)?;
         ensure!(
             comments.len() as u64 == count,
             "GET {route}: cannot verify the full PR comment list. Received {} distinct comment IDs, but X-Total-Count was {count}.",
@@ -872,11 +1086,19 @@ impl Forge {
     pub fn required_reactions(&self, id: u64) -> Result<Vec<Reaction>> {
         let path = self.reaction_path(id);
         let data = self.api.get(&path)?.data;
-        ensure!(
-            data.is_null() || data.is_array(),
-            "GET {path}: expected a JSON array or null"
-        );
-        Ok(serde_json::from_value::<Option<Vec<Reaction>>>(data)?.unwrap_or_default())
+        match data {
+            Value::Null => Ok(vec![]),
+            Value::Array(items) => items
+                .into_iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    serde_json::from_value::<Reaction>(item).map_err(|error| {
+                        anyhow::anyhow!("GET {path}, record {}: {error:#}", index + 1)
+                    })
+                })
+                .collect(),
+            _ => bail!("GET {path}: expected a JSON array or null"),
+        }
     }
     pub fn reactions_or_empty_on_404(&self, id: u64) -> Result<Vec<Reaction>> {
         Ok(optional(self.required_reactions(id))?.unwrap_or_default())
@@ -917,7 +1139,7 @@ pub fn fixture(server: &httpmock::MockServer) -> Forge {
 }
 
 #[cfg(test)]
-fn fixture_at(base: String) -> Forge {
+pub(crate) fn fixture_at(base: String) -> Forge {
     let host = "forge.test".to_owned();
     let mut api = Api::new(host.clone());
     api.base = base;

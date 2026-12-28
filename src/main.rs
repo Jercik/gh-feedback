@@ -39,6 +39,7 @@ mod markers;
 mod model;
 mod service;
 mod snapshot;
+mod strict_json;
 mod tools;
 fn main() -> std::process::ExitCode {
     match cli::run() {

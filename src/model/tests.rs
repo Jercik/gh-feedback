@@ -5,13 +5,15 @@ fn issue(id: u64, author: &str, body: &str) -> Issue {
     serde_json::from_value(json!({"id":id,"user":{"login":author},"body":body})).unwrap()
 }
 fn inline(raw: Value) -> Inline {
-    serde_json::from_value::<RawInline>(raw).unwrap().normalize(
+    Inline::in_review(
+        raw,
         &crate::model::Review {
             id: 7,
             ..Default::default()
         },
         "me",
     )
+    .unwrap()
 }
 #[test]
 fn chains_link_only_the_viewers_replies_and_keep_immediate_targets() -> Result<()> {
@@ -194,14 +196,16 @@ fn raw_coordinates_do_not_invent_native_metadata() {
     );
 }
 
-fn marked_comment(review: &Review, native_id: Option<u64>) -> Inline {
-    serde_json::from_value::<RawInline>(json!({
-        "id": 21, "path":"src/a","pull_request_review_id": native_id,
-        "user":{"id":-2,"login":"actions"},
-        "body":crate::service::FINDING_BODY
-    }))
-    .unwrap()
-    .normalize(review, "me")
+fn marked_comment(review: &Review, native_id: Option<u64>) -> Result<Inline> {
+    Inline::in_review(
+        json!({
+            "id": 21, "path":"src/a","pull_request_review_id": native_id,
+            "user":{"id":-2,"login":"actions"},
+            "body":crate::service::FINDING_BODY
+        }),
+        review,
+        "me",
+    )
 }
 
 fn actions_review() -> Review {
@@ -217,7 +221,7 @@ fn hooray_status(comment: &Inline) -> Status {
 
 #[test]
 fn a_published_actions_finding_counts_the_viewers_dismissal() {
-    let comment = marked_comment(&actions_review(), Some(7));
+    let comment = marked_comment(&actions_review(), Some(7)).unwrap();
     assert!(comment.service_finding.is_some());
     assert_eq!(hooray_status(&comment), Status::Dismissed);
     assert!(json!(comment).get("serviceFinding").is_none());
@@ -225,7 +229,7 @@ fn a_published_actions_finding_counts_the_viewers_dismissal() {
 
 #[test]
 fn a_display_review_id_does_not_authorize_a_dismissal() {
-    let comment = marked_comment(&actions_review(), None);
+    let comment = marked_comment(&actions_review(), None).unwrap();
     assert_eq!(comment.pull_request_review_id, 7);
     assert!(comment.service_finding.is_none());
     assert_eq!(hooray_status(&comment), Status::Pending);
@@ -233,10 +237,8 @@ fn a_display_review_id_does_not_authorize_a_dismissal() {
 
 #[test]
 fn a_marker_for_another_review_cannot_count_as_a_dismissal() {
-    assert_eq!(
-        hooray_status(&marked_comment(&actions_review(), Some(8))),
-        Status::Pending
-    );
+    let error = marked_comment(&actions_review(), Some(8)).unwrap_err();
+    assert!(error.to_string().contains("another review"));
 }
 
 #[test]
@@ -245,7 +247,7 @@ fn an_actions_marker_under_a_human_review_is_not_dismissible() {
     review.user.id = Some(10);
     review.user.login = Some("reviewer".into());
     assert_eq!(
-        hooray_status(&marked_comment(&review, Some(7))),
+        hooray_status(&marked_comment(&review, Some(7)).unwrap()),
         Status::Pending
     );
 }
@@ -255,7 +257,7 @@ fn a_draft_review_cannot_supply_a_dismissal() {
     let mut review = actions_review();
     review.state = "PENDING".into();
     assert_eq!(
-        hooray_status(&marked_comment(&review, Some(7))),
+        hooray_status(&marked_comment(&review, Some(7)).unwrap()),
         Status::Pending
     );
 }

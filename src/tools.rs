@@ -300,7 +300,7 @@ pub fn branch() -> Result<String> {
         .to_owned())
 }
 fn detect(text: &str, stderr: &str) -> Result<String> {
-    let data: Value = serde_json::from_str(text)
+    let data: Value = crate::strict_json::read(text.as_bytes())
         .map_err(|_| anyhow!("repoq forge --json returned invalid JSON."))?;
     let invalid = "repoq forge --json returned an invalid forge result.";
     let provider = data
@@ -426,6 +426,7 @@ mod tests {
         );
         assert!(detect(r#"{"provider":"forgejo","apiHost":"code.j4k.dev"}"#, "").is_err());
         assert!(detect("invalid", "").is_err());
+        assert!(detect(r#"{"$serde_json::private::RawValue":"{\"provider\":\"forgejo\",\"apiHost\":\"code.j4k.dev\",\"slug\":\"owner/repo\"}"}"#,"").is_err());
         assert!(!valid_slug("owner/repo/nested"));
         assert!(!valid_slug("owner/%2e%2e"));
         assert!(!valid_slug("../repo"));

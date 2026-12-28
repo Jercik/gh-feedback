@@ -164,6 +164,10 @@ pipe or 1 for other output errors.
 
 ### Actions
 
+If you agreed, disagreed or acknowledged the item, run `start` before using
+`ack`, `agree`, `disagree` or `ask` on it. If you dismissed the item, use
+`reopen` instead of `start`. Either can reopen a conversation you resolved.
+
 Setting a status reaction removes your other status reactions on that item and leaves unrelated reactions alone. Even on an ordinary PR comment, where 🎉 sets no status, `start` replaces your 🎉 with 👀.
 
 | Command                                    | Description                                                                                                                                                                                                                          |
@@ -195,12 +199,45 @@ Each finding in an inline conversation has its own reactions. Acting on a
 finding from `vercel` never resolves the conversation. For any other finding,
 the CLI tries to resolve the conversation once all findings except those from
 `vercel` are settled. If Forgejo provides too little information
-to group the findings, the CLI leaves the conversation open. If Forgejo
-doesn't support conversation resolution, the command can succeed without
-resolving the conversation. Check stderr for a skip notice.
+to group the findings, the CLI skips resolution and tells you on stderr.
+If you appear to be the resolver but the CLI cannot verify the grouping,
+`start` and `reopen` stop before changing reactions. Both recheck the inline
+conversation just before applying the status change. They reopen it only
+if you’re still the resolver on that read and preserve another user’s resolution.
+If Forgejo first identifies you as the resolver and then omits the resolver
+field, the CLI stops. An explicit null means the conversation is now open.
+If your status reactions changed during the check, the CLI stops before
+reopening or changing reactions. A reply or a review-service decision may
+already exist. Check the finding, decision and reactions before retrying.
+Avoid simultaneous actions on the same finding: the server can still change
+between the last read and the write.
+
+The CLI checks the resolver and sends the update to the same comment: the
+earliest in the conversation, with the lowest ID breaking ties. For
+conversations with more than one comment, the resolution check fails if
+any comment, including a reply, lacks a valid creation timestamp. The
+command also fails if the target disappears, the CLI cannot read a sibling’s
+reactions or Forgejo does not confirm the requested state on that comment. A 404 alone
+cannot tell you whether the comment is missing or the server lacks support
+for conversation resolution.
+
+When upgrading from version 7, check that your server supports conversation
+resolution and includes `resolver` in review comment listings before automating
+inline actions. Older versions could report a
+successful skip on a 404. Version 8 exits unsuccessfully instead. A reply or
+reaction may already be visible. Follow the [recovery steps](#recovering-a-failed-action)
+before making another change.
 
 The CLI reopens a conversation only if you resolved it. Reopening leaves
-sibling reactions unchanged. Check the conversation’s `resolver` in [`snapshot`](#complete-feedback-snapshots) to see who resolved it.
+sibling reactions unchanged. In a stable
+[`snapshot`](#complete-feedback-snapshots), find the conversation in
+`conversations`. First verify which comments belong together and which
+one came first. If you can’t establish that from Forgejo, treat ownership
+as unknown. Two identical snapshots can select the same wrong anchor
+when a timestamp is missing. Once you verify the anchor, `resolver.login`
+names the account that resolved the conversation. A null `resolver` means
+the conversation is open only if the server reliably includes the field.
+The snapshot also shows null if the server omits it.
 
 If someone else resolved the conversation, `start` leaves it resolved and
 updates your reactions.
@@ -210,8 +247,15 @@ updates your reactions.
 For failed `dismiss` or `reopen` commands, follow the [disposition recovery steps](#recovering-a-disposition).
 
 If `start` fails to reopen a conversation, it stops before changing reactions.
-Correct the error and rerun `start`. It checks the current state, so it can
-recover even if the server reopened the conversation before the error surfaced.
+Before retrying, [verify the anchor and resolver in Forgejo](#conversation-resolution).
+Stop if you can’t establish whether it’s open or who resolved it.
+If you resolved it and the server omits `resolver`, restore reliable reporting
+or reopen it manually and verify that it’s open. Otherwise, a new invocation
+can skip reopening and change your reactions.
+
+Correct any remaining error and rerun `start` when you’ve confirmed that
+the conversation is open, someone else resolved it or the CLI can verify
+your ownership.
 
 If `ack` fails after a reaction might have changed, it tries to restore your
 previous reactions. It skips restoration if the first write was never sent or
@@ -229,12 +273,25 @@ finish only the missing steps from the intended account.
 
 If `agree` or `disagree` recorded the final reaction but failed to update the
 conversation, **do not repeat the command**.
-Use a stable `snapshot` (exit 0) to check the conversation’s `resolver` instead:
+Use a stable `snapshot` (exit 0) instead. In Forgejo, verify that the target
+is still the original finding, not a reply or a different review claim.
+Check that your current status on that finding matches your posted reply.
+If either check is inconclusive or fails, stop.
 
-- After `agree`, if `resolver` is `null` and the conversation meets the
-  [conditions for resolution](#conversation-resolution), retry only `fgj pr review resolve`.
-- After `disagree`, if `resolver` still names you, retry only
-  `fgj pr review unresolve`.
+Verify that the comments belong
+together and that `anchorId` identifies the [first comment](#conversation-resolution).
+Stop if you cannot verify the grouping or order. A stable snapshot can
+still lack timestamps. Check the conversation’s `resolver`, not the
+finding’s. Use the snapshot’s `host`, `slug`, `pr` and `anchorId` in the commands below.
+
+If the server may omit `resolver`, verify the conversation’s state in
+Forgejo. Stop if you cannot confirm it.
+
+- After `agree`, if the conversation is open and meets the
+  [conditions for resolution](#conversation-resolution), retry only
+  `"${PR_FEEDBACK_FGJ_PATH:-fgj}" --hostname <host> pr review resolve <pr> <anchorId> -R <slug>`.
+- After `disagree`, if `resolver.login` still names you, retry only
+  `"${PR_FEEDBACK_FGJ_PATH:-fgj}" --hostname <host> pr review unresolve <pr> <anchorId> -R <slug>`.
 
 ### Hiding resolved items
 
@@ -355,7 +412,7 @@ If the dismissal reaction failed, finish the dismissal before making another sta
 
 Before retrying, repeat the original command **with `--dry-run --verbose`**. Keep the same message and any original `--repo` and `--pr` options. The CLI checks the review service without writing and reports the current disposition ID and whether the action and message match.
 
-- If the check succeeds, compare the current disposition ID with the disposition ID in the warning. Only if the IDs, action and message match, finish the missing Forgejo steps. If no response named an unexpected account, rerun without `--dry-run` to do so.
+- If the check succeeds, compare the current disposition ID with the disposition ID in the warning. Only if the IDs, action and message match, finish the missing Forgejo steps. For an inline `reopen`, also apply the [failed `start` recovery checks](#recovering-a-failed-action) before retrying: confirm the conversation is open, someone else resolved it, or resolver reporting is restored so a retry cannot clear dismissal while leaving your conversation resolved. If no response named an unexpected account, rerun without `--dry-run` to do so.
 - Stop if the check fails, the service has no current disposition or the details differ. A new decision can supersede yours even with identical text. Review the finding again before making another decision.
 
 Another reviewer can still change the decision between commands.
@@ -367,7 +424,7 @@ If any response named an unexpected account, do not rerun `dismiss` or `reopen` 
 
 Leave unrelated reactions alone. In a stable snapshot for the intended account, verify the item’s `viewerReactions` and `status` and, for an inline conversation, its `resolver`.
 
-Both `dismiss` and `reopen` skip a matching recorded decision. Otherwise they may post another reply. They can reuse your matching reply only if there is no current decision or the reply is newer than that decision. Timestamps in the same millisecond count as equal and prevent reuse.
+Both `dismiss` and `reopen` check that the comment still identifies the same finding before changing reactions. They skip recording a matching decision again. Otherwise they may post another reply. They can reuse your matching reply only if there is no current decision or the reply is newer than that decision. Timestamps in the same millisecond count as equal and prevent reuse.
 
 ### Summary Output
 

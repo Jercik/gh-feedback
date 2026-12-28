@@ -32,6 +32,12 @@ pub struct Finding {
     inline_path: Option<String>,
 }
 
+impl Finding {
+    pub fn is_inline(&self) -> bool {
+        self.inline_path.is_some()
+    }
+}
+
 impl std::fmt::Display for Finding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "claim {} in review {}", self.claim_id, self.review_id)
