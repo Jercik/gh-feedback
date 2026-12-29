@@ -490,10 +490,11 @@ mod standalone {
         );
         assert!(
             warning.contains("landed as 'other' (ID 501), but fgj auth user names 'maintainer'")
-                && warning.strip_suffix(MANUAL_DISMISSAL).unwrap().ends_with(r#"Inspect the reactions.
+                && warning.ends_with(r#"Inspect the reactions.
 1. Check claim 01M71ZA6QAKR3HA7G41W0553BP in review 01M71ZA6QAKR3HA7G41W0553BN using 'dismiss 401 --dry-run --verbose' with the original message and any original --repo and --pr options.
 2. Continue only if the check succeeds, the current disposition ID is "D1", and the action and message match. Otherwise, stop and review the finding again.
-3. "#),
+3. Do not run 'dismiss' again without --dry-run.
+   Finish only the missing steps manually from the intended account: add hooray. Remove your other status reactions (eyes, confused, +1, -1, rocket)."#),
             "{warning}"
         );
     }
