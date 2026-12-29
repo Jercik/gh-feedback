@@ -455,7 +455,7 @@ mod standalone {
             then.status(201)
                 .json_body(json!({"id":501,"user":{"login":"other"}}));
         });
-        let error = fixture(&server).react(401, "hooray", true).unwrap_err();
+        let error = fixture(&server).add_reaction(401, "hooray").unwrap_err();
         let warning = plan(Kind::Dismissed)
             .recorded_warning(
                 401,

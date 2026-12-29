@@ -290,10 +290,10 @@ impl StatusTransition<'_> {
         let new = outcome
             .reaction()
             .context("No reaction for pending status")?;
-        self.forge.react(self.item.id(), new, true)?;
+        self.forge.add_reaction(self.item.id(), new)?;
         for old in self.prior.replaced(new) {
             self.forge
-                .react(self.item.id(), old, false)
+                .remove_reaction(self.item.id(), old)
                 .map_err(UpdateError::after_write)?;
         }
         Ok(())
@@ -301,10 +301,10 @@ impl StatusTransition<'_> {
     fn restore(&self) -> Result<(), UpdateError> {
         let added = Status::ACK_REACTION;
         if !self.prior.reactions.iter().any(|r| r == added) {
-            self.forge.react(self.item.id(), added, false)?;
+            self.forge.remove_reaction(self.item.id(), added)?;
         }
         for old in self.prior.replaced(added) {
-            self.forge.react(self.item.id(), old, true)?;
+            self.forge.add_reaction(self.item.id(), old)?;
         }
         Ok(())
     }

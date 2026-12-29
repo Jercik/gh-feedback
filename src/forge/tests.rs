@@ -412,7 +412,7 @@ fn a_trailing_slash_redirect_preserves_post_and_token() -> Result<()> {
         then.status(204);
     });
     fixture(&server)
-        .react(123, "rocket", true)
+        .add_reaction(123, "rocket")
         .map_err(super::UpdateError::into_report)?;
     target.assert();
     Ok(())
@@ -433,7 +433,7 @@ fn reaction_removal_is_bound_to_the_selected_item() {
         when.path("/api/v1/repos/owner/repo/issues/comments/456/reactions");
         then.status(204);
     });
-    let result = fixture(&server).react(123, "rocket", false);
+    let result = fixture(&server).remove_reaction(123, "rocket");
     expected.assert();
     other.assert_calls(0);
     let error = result.unwrap_err().to_string();
@@ -598,7 +598,7 @@ fn reactions_stay_on_the_original_forge() {
         when.path("/moved");
         then.status(204);
     });
-    let error = fixture(&server).react(123, "rocket", true).unwrap_err();
+    let error = fixture(&server).add_reaction(123, "rocket").unwrap_err();
     let text = error.to_string();
     assert!(
         text.contains("another origin") && text.contains("may already have landed"),
@@ -610,7 +610,7 @@ fn reactions_stay_on_the_original_forge() {
 #[test]
 fn redirected_reaction_add_identifies_the_rejected_post() {
     let text = redirect_failure(
-        true,
+        Forge::add_reaction,
         POST,
         307,
         POST,
@@ -626,7 +626,14 @@ fn redirected_reaction_add_identifies_the_rejected_post() {
 
 #[test]
 fn unconfirmed_reaction_removal_identifies_the_failed_get() {
-    let text = redirect_failure(false, DELETE, 303, GET, 404, "/moved?private=hidden");
+    let text = redirect_failure(
+        Forge::remove_reaction,
+        DELETE,
+        303,
+        GET,
+        404,
+        "/moved?private=hidden",
+    );
     assert!(
         text.contains("Forgejo GET redirect target failed (404)")
             && text.contains("DELETE")
@@ -636,7 +643,7 @@ fn unconfirmed_reaction_removal_identifies_the_failed_get() {
 }
 
 fn redirect_failure(
-    add: bool,
+    update: fn(&Forge, u64, &str) -> Result<(), UpdateError>,
     original: Method,
     redirect: u16,
     follow: Method,
@@ -654,7 +661,7 @@ fn redirect_failure(
             .path(location.split('?').next().unwrap());
         then.status(code).body("Forbidden /moved?private=hidden");
     });
-    let error = fixture(&server).react(123, "rocket", add).unwrap_err();
+    let error = update(&fixture(&server), 123, "rocket").unwrap_err();
     original.assert();
     attempted.assert();
     let text = format!("{error:#}");
@@ -674,7 +681,7 @@ fn an_unusable_location_does_not_claim_a_followup_read_was_sent() {
             .path("/api/v1/repos/owner/repo/issues/comments/123/reactions");
         then.status(303).header("Location", "https://[");
     });
-    let error = fixture(&server).react(123, "rocket", true).unwrap_err();
+    let error = fixture(&server).add_reaction(123, "rocket").unwrap_err();
     let text = format!("{error:#}");
     assert!(
         text.contains("POST")
@@ -697,7 +704,7 @@ fn a_redirected_read_does_not_confirm_reaction_removal() {
         when.method(GET).path("/moved");
         then.json_body(json!({}));
     });
-    let error = fixture(&server).react(123, "rocket", false).unwrap_err();
+    let error = fixture(&server).remove_reaction(123, "rocket").unwrap_err();
     read.assert();
     assert!(
         error.to_string().contains("Check the resulting reactions"),
@@ -718,7 +725,7 @@ fn a_slash_redirect_cannot_change_the_query_on_a_write() {
         when.path(format!("{path}/"));
         then.status(204);
     });
-    let result = fixture(&server).react(123, "rocket", true);
+    let result = fixture(&server).add_reaction(123, "rocket");
     first.assert();
     target.assert_calls(0);
     assert!(

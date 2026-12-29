@@ -1102,15 +1102,14 @@ impl Forge {
     pub fn reactions_or_empty_on_404(&self, id: u64) -> Result<Vec<Reaction>> {
         Ok(optional(self.required_reactions(id))?.unwrap_or_default())
     }
-    pub fn react(&self, id: u64, content: &str, add: bool) -> Result<(), UpdateError> {
-        let data = json!({"content":content});
-        let path = self.reaction_path(id);
-        if add {
-            self.api.post_as_viewer(&path, &data)?;
-        } else {
-            self.api.delete_as_viewer(&path, &data)?;
-        }
+    pub fn add_reaction(&self, id: u64, content: &str) -> Result<(), UpdateError> {
+        self.api
+            .post_as_viewer(&self.reaction_path(id), &json!({"content": content}))?;
         Ok(())
+    }
+    pub fn remove_reaction(&self, id: u64, content: &str) -> Result<(), UpdateError> {
+        self.api
+            .delete_as_viewer(&self.reaction_path(id), &json!({"content": content}))
     }
     pub fn post_reply(&self, review: Option<u64>, body: Value) -> Result<ReplyRef> {
         let path = match review {
