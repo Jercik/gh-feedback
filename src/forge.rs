@@ -864,11 +864,10 @@ impl Api {
             let route = format!("{path}?{args}");
             let response = self.get(&route)?;
             count = count.max(response.count(path)?);
-            ensure!(
-                response.data.is_array(),
-                "Forgejo {path}: expected a JSON array"
-            );
-            records.extend(decode_records::<T>(response.data, &route)?);
+            let Value::Array(items) = response.data else {
+                bail!("Forgejo {path}: expected a JSON array")
+            };
+            records.extend(decode_records::<T>(items, &route)?);
             if page >= count.div_ceil(limit) {
                 return Ok((count, records));
             }
@@ -879,10 +878,7 @@ impl Api {
 fn record<T: DeserializeOwned>(data: Value, route: &str) -> Result<T> {
     serde_json::from_value(data).map_err(|error| anyhow::anyhow!("GET {route}: {error}"))
 }
-fn decode_records<T: DeserializeOwned>(data: Value, route: &str) -> Result<Vec<T>> {
-    let Value::Array(items) = data else {
-        bail!("GET {route}: expected a JSON array")
-    };
+fn decode_records<T: DeserializeOwned>(items: Vec<Value>, route: &str) -> Result<Vec<T>> {
     items
         .into_iter()
         .enumerate()
@@ -1069,14 +1065,10 @@ impl Forge {
         let route = self.issues_path();
         let response = self.api.get(&route)?;
         let count = response.count(&route)?;
-        ensure!(
-            response.data.is_null() || response.data.is_array(),
-            "GET {route}: expected a JSON array or null"
-        );
-        let raw = if response.data.is_null() {
-            Vec::new()
-        } else {
-            decode_records::<Issue>(response.data, &route)?
+        let raw = match response.data {
+            Value::Null => Vec::new(),
+            Value::Array(items) => decode_records::<Issue>(items, &route)?,
+            _ => bail!("GET {route}: expected a JSON array or null"),
         };
         let comments = distinct_records_sorted_by_id(raw, "PR comment", |c| c.id)?;
         ensure!(
