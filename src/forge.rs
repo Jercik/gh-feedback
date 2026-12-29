@@ -166,11 +166,42 @@ struct Api {
     host: String,
 }
 struct Response {
+    route: String,
     data: Value,
     total: Option<String>,
 }
 impl Response {
-    fn count(&self, path: &str) -> Result<u64> {
+    fn listing<T: DeserializeOwned>(self) -> Result<Vec<T>> {
+        self.listing_with(serde_json::from_value)
+    }
+
+    fn listing_with<T, E: std::fmt::Display>(
+        self,
+        decode: impl Fn(Value) -> Result<T, E>,
+    ) -> Result<Vec<T>> {
+        let route = &self.route;
+        match self.data {
+            Value::Null => Ok(Vec::new()),
+            Value::Array(items) => decode_records(items, route, decode),
+            _ => bail!("GET {route}: expected a JSON array or null"),
+        }
+    }
+
+    fn page<T: DeserializeOwned>(self) -> Result<Vec<T>> {
+        let Value::Array(items) = self.data else {
+            bail!("Forgejo {}: expected a JSON array", self.path())
+        };
+        decode_records(items, &self.route, serde_json::from_value)
+    }
+
+    fn path(&self) -> &str {
+        self.route
+            .split_once('?')
+            .map_or(self.route.as_str(), |(path, _)| path)
+    }
+
+    fn count(&self) -> Result<u64> {
+        let path = self.path();
         self.total
             .as_deref()
             .filter(|s| s.bytes().all(|c| c.is_ascii_digit()))
@@ -363,7 +394,11 @@ impl<'a> Hop<'a> {
             .get("X-Total-Count")
             .and_then(|s| s.to_str().ok())
             .map(String::from);
-        Ok(Step::Complete(Some(Response { data, total })))
+        Ok(Step::Complete(Some(Response {
+            data,
+            total,
+            route: attempt.path.to_owned(),
+        })))
     }
 
     fn resolution(
@@ -815,25 +850,6 @@ impl Api {
         self.read(path)?
             .with_context(|| format!("Forgejo GET {path}: expected JSON, received 204 No Content"))
     }
-    fn listing<T, E: std::fmt::Display>(
-        &self,
-        path: &str,
-        decode: impl Fn(Value) -> Result<T, E>,
-    ) -> Result<Vec<T>> {
-        let items = match self.get(path)?.data {
-            Value::Null => return Ok(Vec::new()),
-            Value::Array(items) => items,
-            _ => bail!("GET {path}: expected a JSON array or null"),
-        };
-        items
-            .into_iter()
-            .enumerate()
-            .map(|(index, item)| {
-                decode(item)
-                    .map_err(|error| anyhow::anyhow!("GET {path}, record {}: {error:#}", index + 1))
-            })
-            .collect()
-    }
     fn limit(&self) -> Result<u64> {
         if let Some(size) = self.page_size.get() {
             return Ok(*size);
@@ -863,11 +879,8 @@ impl Api {
                 .finish();
             let route = format!("{path}?{args}");
             let response = self.get(&route)?;
-            count = count.max(response.count(path)?);
-            let Value::Array(items) = response.data else {
-                bail!("Forgejo {path}: expected a JSON array")
-            };
-            records.extend(decode_records::<T>(items, &route)?);
+            count = count.max(response.count()?);
+            records.extend(response.page::<T>()?);
             if page >= count.div_ceil(limit) {
                 return Ok((count, records));
             }
@@ -878,13 +891,17 @@ impl Api {
 fn record<T: DeserializeOwned>(data: Value, route: &str) -> Result<T> {
     serde_json::from_value(data).map_err(|error| anyhow::anyhow!("GET {route}: {error}"))
 }
-fn decode_records<T: DeserializeOwned>(items: Vec<Value>, route: &str) -> Result<Vec<T>> {
+fn decode_records<T, E: std::fmt::Display>(
+    items: Vec<Value>,
+    route: &str,
+    decode: impl Fn(Value) -> Result<T, E>,
+) -> Result<Vec<T>> {
     items
         .into_iter()
         .enumerate()
         .map(|(index, item)| {
-            serde_json::from_value(item)
-                .map_err(|error| anyhow::anyhow!("GET {route}, record {}: {error}", index + 1))
+            decode(item)
+                .map_err(|error| anyhow::anyhow!("GET {route}, record {}: {error:#}", index + 1))
         })
         .collect()
 }
@@ -1027,10 +1044,10 @@ impl Forge {
     ) -> Result<Vec<Inline>> {
         let mut comments = Vec::new();
         for review in reviews {
-            let route = self.review_comments_path(review.id);
             comments.extend(
                 self.api
-                    .listing(&route, |item| Inline::in_review(item, review, viewer))?,
+                    .get(&self.review_comments_path(review.id))?
+                    .listing_with(|item| Inline::in_review(item, review, viewer))?,
             );
         }
         distinct_records_sorted_by_id(comments, "inline comment", |c| c.id)
@@ -1064,12 +1081,8 @@ impl Forge {
     pub fn issues(&self) -> Result<Vec<Issue>> {
         let route = self.issues_path();
         let response = self.api.get(&route)?;
-        let count = response.count(&route)?;
-        let raw = match response.data {
-            Value::Null => Vec::new(),
-            Value::Array(items) => decode_records::<Issue>(items, &route)?,
-            _ => bail!("GET {route}: expected a JSON array or null"),
-        };
+        let count = response.count()?;
+        let raw = response.listing::<Issue>()?;
         let comments = distinct_records_sorted_by_id(raw, "PR comment", |c| c.id)?;
         ensure!(
             comments.len() as u64 == count,
@@ -1108,13 +1121,7 @@ impl Forge {
     }
 
     fn required_reactions(&self, id: u64) -> Result<Vec<Reaction>> {
-        let route = self.reaction_path(id);
-        let data = self.api.get(&route)?.data;
-        match data {
-            Value::Null => Ok(Vec::new()),
-            Value::Array(items) => decode_records::<Reaction>(Value::Array(items), &route),
-            _ => bail!("GET {route}: expected a JSON array or null"),
-        }
+        self.api.get(&self.reaction_path(id))?.listing()
     }
     pub fn reactions_or_empty_on_404(&self, id: u64) -> Result<Vec<Reaction>> {
         Ok(optional(self.required_reactions(id))?.unwrap_or_default())

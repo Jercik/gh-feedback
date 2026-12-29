@@ -379,10 +379,11 @@ fn rejects_a_non_array_review_list() {
 fn count_must_be_an_unsigned_safe_decimal() {
     let count = |total: Option<&str>| {
         Response {
+            route: "reviews".into(),
             data: Value::Null,
             total: total.map(str::to_owned),
         }
-        .count("reviews")
+        .count()
     };
     assert_eq!(count(Some("007")).unwrap(), 7);
     assert!(count(Some("9007199254740992")).is_err());
