@@ -639,21 +639,6 @@ impl Api {
         }
     }
 
-    fn update_resolution(
-        &self,
-        pull: &str,
-        anchor: Anchor,
-        change: Resolution,
-    ) -> Result<(), UpdateError> {
-        let path = format!(
-            "{pull}/reviews/{}/comments/{}/resolution",
-            anchor.review,
-            anchor.comment.get()
-        );
-        self.request(&path, Request::Resolution { anchor, change })
-            .map(drop)
-    }
-
     fn new(host: String) -> Self {
         let agent = ureq::Agent::config_builder()
             .proxy(None)
@@ -988,9 +973,18 @@ impl Forge {
     fn pull_path(&self) -> String {
         format!("repos/{}/pulls/{}", self.slug, self.pr)
     }
+    fn review_comments_path(&self, review: u64) -> String {
+        format!("{}/reviews/{review}/comments", self.pull_path())
+    }
     pub fn update_resolution(&self, anchor: Anchor, change: Resolution) -> Result<(), UpdateError> {
+        let path = format!(
+            "{}/{}/resolution",
+            self.review_comments_path(anchor.review),
+            anchor.comment.get()
+        );
         self.api
-            .update_resolution(&self.pull_path(), anchor, change)
+            .request(&path, Request::Resolution { anchor, change })
+            .map(drop)
     }
     pub fn pull(&self) -> Result<Pull> {
         let route = self.pull_path();
@@ -1037,7 +1031,7 @@ impl Forge {
     ) -> Result<Vec<Inline>> {
         let mut comments = Vec::new();
         for review in reviews {
-            let route = format!("{}/reviews/{}/comments", self.pull_path(), review.id);
+            let route = self.review_comments_path(review.id);
             comments.extend(
                 self.api
                     .listing(&route, |item| Inline::in_review(item, review, viewer))?,
@@ -1113,7 +1107,7 @@ impl Forge {
     }
     pub fn post_reply(&self, review: Option<u64>, body: Value) -> Result<ReplyRef> {
         let path = match review {
-            Some(id) => format!("{}/reviews/{id}/comments", self.pull_path()),
+            Some(id) => self.review_comments_path(id),
             None => self.issues_path(),
         };
         let data = self
