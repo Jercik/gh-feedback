@@ -830,6 +830,25 @@ impl Api {
         self.read(path)?
             .with_context(|| format!("Forgejo GET {path}: expected JSON, received 204 No Content"))
     }
+    fn listing<T, E: std::fmt::Display>(
+        &self,
+        path: &str,
+        decode: impl Fn(Value) -> Result<T, E>,
+    ) -> Result<Vec<T>> {
+        let items = match self.get(path)?.data {
+            Value::Null => return Ok(Vec::new()),
+            Value::Array(items) => items,
+            _ => bail!("GET {path}: expected a JSON array or null"),
+        };
+        items
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| {
+                decode(item)
+                    .map_err(|error| anyhow::anyhow!("GET {path}, record {}: {error:#}", index + 1))
+            })
+            .collect()
+    }
     fn limit(&self) -> Result<u64> {
         if let Some(size) = self.page_size.get() {
             return Ok(*size);
@@ -1019,17 +1038,10 @@ impl Forge {
         let mut comments = Vec::new();
         for review in reviews {
             let route = format!("{}/reviews/{}/comments", self.pull_path(), review.id);
-            let data = self.api.get(&route)?.data;
-            let items = match data {
-                Value::Null => continue,
-                Value::Array(items) => items,
-                _ => bail!("GET {route}: expected a JSON array or null"),
-            };
-            for (index, item) in items.into_iter().enumerate() {
-                comments.push(Inline::in_review(item, review, viewer).map_err(|error| {
-                    anyhow::anyhow!("GET {route}, record {}: {error:#}", index + 1)
-                })?);
-            }
+            comments.extend(
+                self.api
+                    .listing(&route, |item| Inline::in_review(item, review, viewer))?,
+            );
         }
         distinct_records_sorted_by_id(comments, "inline comment", |c| c.id)
     }
@@ -1084,21 +1096,8 @@ impl Forge {
         format!("repos/{}/issues/comments/{id}/reactions", self.slug)
     }
     pub fn required_reactions(&self, id: u64) -> Result<Vec<Reaction>> {
-        let path = self.reaction_path(id);
-        let data = self.api.get(&path)?.data;
-        match data {
-            Value::Null => Ok(vec![]),
-            Value::Array(items) => items
-                .into_iter()
-                .enumerate()
-                .map(|(index, item)| {
-                    serde_json::from_value::<Reaction>(item).map_err(|error| {
-                        anyhow::anyhow!("GET {path}, record {}: {error:#}", index + 1)
-                    })
-                })
-                .collect(),
-            _ => bail!("GET {path}: expected a JSON array or null"),
-        }
+        self.api
+            .listing(&self.reaction_path(id), serde_json::from_value)
     }
     pub fn reactions_or_empty_on_404(&self, id: u64) -> Result<Vec<Reaction>> {
         Ok(optional(self.required_reactions(id))?.unwrap_or_default())
