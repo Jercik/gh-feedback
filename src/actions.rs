@@ -501,7 +501,7 @@ impl Prepared<'_, '_> {
     fn apply(self) -> Result<(), UpdateError> {
         match self {
             Self::Start(transition, action) => {
-                if let Some(original) = transition.item.inline() {
+                let reopened_id = if let Some(original) = transition.item.inline() {
                     let reopened = resolution::reopen(
                         transition.forge,
                         original,
@@ -514,19 +514,22 @@ impl Prepared<'_, '_> {
                         )),
                         other => other,
                     })?;
-                    if reopened {
-                        return transition
-                            .set_reactions(Status::InProgress)
-                            .map_err(|error|{
-                                let report=anyhow::anyhow!("Reopened the conversation for #{}, but the reaction update did not complete: {error:#}\nCheck your reactions in Forgejo before retrying.",original.id);
-                                match error {
-                                    UpdateError::AccountMismatch(_)=>UpdateError::AccountMismatch(report),
-                                    UpdateError::Failed(_)|UpdateError::Unchanged(_)=>UpdateError::Failed(report),
-                                }
-                            });
+                    reopened.then_some(original.id)
+                } else {
+                    None
+                };
+                transition.set_reactions(Status::InProgress).map_err(|error| {
+                    let Some(id) = reopened_id else {
+                        return error;
+                    };
+                    let report = anyhow::anyhow!(
+                        "Reopened the conversation for #{id}, but the reaction update did not complete: {error:#}\nCheck your reactions in Forgejo before retrying."
+                    );
+                    match error {
+                        UpdateError::AccountMismatch(_) => UpdateError::AccountMismatch(report),
+                        UpdateError::Failed(_) | UpdateError::Unchanged(_) => UpdateError::Failed(report),
                     }
-                }
-                transition.set_reactions(Status::InProgress)
+                })
             }
             Self::Settle(transition, status) => {
                 if status == Status::Dismissed
