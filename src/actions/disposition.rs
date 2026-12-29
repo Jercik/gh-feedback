@@ -348,9 +348,7 @@ mod tests {
         };
         assert_eq!(
             reason(301),
-            format!(
-                "Error: Your status on item #301 is not dismissed. If an earlier response named another account, inspect the reactions before changing any. Compare the token account with the login stored by fgj. Correct the login only if they differ.\n{DISMISSAL_RECOVERY}\nIf no dismissal is pending, use 'start 301' on the same PR to continue work. This can reopen a conversation you resolved."
-            )
+            "Error: Your status on item #301 is not dismissed. If an earlier response named another account, inspect the reactions before changing any. Compare the token account with the login stored by fgj. Correct the login only if they differ.\nIf a dismissal stopped partway, check the decision. Run 'dismiss 301 --dry-run --verbose' with the original message and any original --repo and --pr options. Stop and review the finding again if the decision does not match the warning.\nIf no dismissal is pending, use 'start 301' on the same PR to continue work. This can reopen a conversation you resolved."
         );
         Ok(())
     }
