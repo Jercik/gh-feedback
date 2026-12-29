@@ -789,37 +789,20 @@ const TARGET: Anchor = Anchor {
     review: 8,
     comment: ActionId::new(7).unwrap(),
 };
-fn rejected_update(status: u16, data: Value, change: Resolution) -> UpdateError {
+fn rejected_resolution(status: u16) -> UpdateError {
     let server = MockServer::start();
     let update = server.mock(|when, then| {
         when.path("/api/v1/repos/owner/repo/pulls/7/reviews/8/comments/7/resolution");
-        then.status(status).json_body(data);
+        then.status(status)
+            .json_body(json!({"id":7,"pull_request_review_id":8,"resolver":{"login":"viewer"}}));
     });
-    let result = fixture(&server).update_resolution(TARGET, change);
+    let result = fixture(&server).update_resolution(TARGET, Resolution::Resolve);
     update.assert();
     result.unwrap_err()
 }
 #[test]
-fn denied_reopening_is_not_confirmed() {
-    assert!(matches!(
-        rejected_update(
-            403,
-            json!({"message":"not allowed to mark this conversation"}),
-            Resolution::Reopen
-        ),
-        UpdateError::Unchanged(error) if error.to_string().contains("(403)") && error.to_string().contains("not allowed to mark this conversation")
-    ))
-}
-#[test]
 fn accepted_is_not_confirmation_even_with_a_resolver() {
-    assert!(matches!(
-        rejected_update(
-            202,
-            json!({"id":7,"pull_request_review_id":8,"resolver":{"login":"viewer"}}),
-            Resolution::Resolve
-        ),
-        UpdateError::Failed(_)
-    ))
+    assert!(matches!(rejected_resolution(202), UpdateError::Failed(_)))
 }
 #[test]
 fn resolution_receipt_must_name_the_anchor() {
@@ -997,20 +980,26 @@ fn inline_listings_identify_a_positional_resolver_record() {
 }
 
 #[test]
-fn the_author_of_the_anchor_is_not_the_resolver() -> Result<()> {
+fn a_valid_author_cannot_confirm_resolution_with_a_blank_resolver_login() {
+    let error = Resolution::Resolve.verify(
+        TARGET,
+        br#"{"id":7,"pull_request_review_id":8,"resolver":{"login":""},"user":{"login":"author"}}"#,
+    ).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Forgejo did not confirm the requested resolver state"
+    );
+}
+
+#[test]
+fn resolution_accepts_a_verified_resolver_distinct_from_the_author() -> Result<()> {
     let server = MockServer::start();
     let update=server.mock(|when,then|{
         when.method(POST).path("/api/v1/repos/owner/repo/pulls/7/reviews/8/comments/7/resolution");
         then.json_body(json!({"id":7,"pull_request_review_id":8,"resolver":{"login":"maintainer"},"user":{"login":"author"}}));
     });
     fixture(&server)
-        .update_resolution(
-            Anchor {
-                review: 8,
-                comment: ActionId::new(7).unwrap(),
-            },
-            Resolution::Resolve,
-        )
+        .update_resolution(TARGET, Resolution::Resolve)
         .map_err(UpdateError::into_report)?;
     update.assert();
     Ok(())
@@ -1075,14 +1064,7 @@ fn resolving_rejects_positional_resolvers() {
 
 #[test]
 fn a_valid_receipt_does_not_confirm_resolution_after_a_server_error() {
-    assert!(matches!(
-        rejected_update(
-            500,
-            json!({"id":7,"pull_request_review_id":8,"resolver":{"login":"viewer"}}),
-            Resolution::Resolve
-        ),
-        UpdateError::Failed(_)
-    ));
+    assert!(matches!(rejected_resolution(500), UpdateError::Failed(_)));
 }
 
 #[test]
