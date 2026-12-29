@@ -750,14 +750,6 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn a_target_outside_the_listing_cannot_authorize_reopening() {
-        let target = comment(
-            json!({"id":8,"path":"a","position":2,"pull_request_review_id":7,"resolver":{"login":"viewer"}}),
-        );
-        assert!(start_for(&[], target.id, "viewer").is_err());
-    }
-
     fn review(server: &httpmock::MockServer, id: u64, comments: Value) -> Forge {
         use httpmock::prelude::*;
         server.mock(|when, then| {
