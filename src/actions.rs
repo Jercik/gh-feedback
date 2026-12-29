@@ -408,7 +408,8 @@ pub fn start_preview() -> String {
     Finish::Start.preview()
 }
 
-fn manual_steps(status: Status, inline: bool) -> String {
+fn manual_steps(status: Status, item: &Item) -> String {
+    let inline = item.inline().is_some();
     let others = status.other_reactions().collect::<Vec<_>>().join(", ");
     let prefix = if inline && status == Status::InProgress {
         REOPEN_FIRST
@@ -703,7 +704,7 @@ fn apply(forge: &Forge, verb: Verb, item: Item, message: &str, dry_run: bool) ->
                     bail!(
                         "Warning: {} posted, but status update failed: {e:#}\nDo not repeat {name}; inspect the item in the forge. Finish only the missing steps manually from the intended account: {}\n{}",
                         capital(noun),
-                        manual_steps(outcome, item.inline().is_some()),
+                        manual_steps(outcome, &item),
                         reply_reference(&reply)
                     );
                 }

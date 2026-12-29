@@ -99,8 +99,8 @@ pub fn help(kind: Kind) -> String {
 }
 
 impl Plan {
-    fn verified_retry(&self, finding: &Finding) -> String {
-        if matches!(self.finish, Finish::Start) && finding.is_inline() {
+    fn verified_retry(&self, item: &Item) -> String {
+        if matches!(self.finish, Finish::Start) && item.inline().is_some() {
             format!(
                 "Before retrying an inline reopen, verify the anchor and resolver in Forgejo; continue only after confirming the conversation is open, someone else resolved it, or resolver reporting is restored. After verification, rerun '{}' without --dry-run.",
                 self.name
@@ -113,11 +113,11 @@ impl Plan {
         }
     }
 
-    fn manual_steps(&self, finding: &Finding) -> String {
+    fn manual_steps(&self, item: &Item) -> String {
         format!(
             "Do not run '{}' again without --dry-run.\n   Finish only the missing steps manually from the intended account: {}",
             self.name,
-            super::manual_steps(self.finish.status(), finding.is_inline())
+            super::manual_steps(self.finish.status(), item)
         )
     }
 
@@ -139,40 +139,40 @@ impl Plan {
         format!("Check {finding} using {}.", self.verification_command(id))
     }
 
-    fn warning(&self, id: u64, finding: &Finding, failure: Failure) -> anyhow::Error {
+    fn warning(&self, item: &Item, finding: &Finding, failure: Failure) -> anyhow::Error {
         match failure {
             Failure::UnverifiedWrite { reply, error } => Self::format_warning(
                 "The reply exists",
                 error,
                 &format!(
                     "The write is unverified and no disposition ID was confirmed. {} Then review the finding again. A matching message alone cannot verify your decision. Do not retry automatically: you could post another reply or override a newer decision.",
-                    self.verify(id, finding)
+                    self.verify(item.id(), finding)
                 ),
                 Some(reply),
             ),
             Failure::Recorded { receipt, error } => {
-                self.recorded_warning(id, finding, receipt, UpdateError::Failed(error))
+                self.recorded_warning(item, finding, receipt, UpdateError::Failed(error))
             }
         }
     }
 
     fn recorded_warning(
         &self,
-        id: u64,
+        item: &Item,
         finding: &Finding,
         receipt: Receipt,
         error: UpdateError,
     ) -> anyhow::Error {
         let outcome = self.outcome;
-        let verify = self.verify(id, finding);
+        let verify = self.verify(item.id(), finding);
         let conditions = verification_requirements(Some(receipt.id()));
         let instruction = match &error {
             UpdateError::AccountMismatch(_) => format!(
                 "Inspect the reactions.\n1. {verify}\n2. {conditions}\n3. {}",
-                self.manual_steps(finding)
+                self.manual_steps(item)
             ),
             UpdateError::Failed(_) | UpdateError::Unchanged(_) => {
-                format!("{verify}\n{conditions}\n{}", self.verified_retry(finding))
+                format!("{verify}\n{conditions}\n{}", self.verified_retry(item))
             }
         };
         let (landed, reply) = match receipt {
@@ -246,8 +246,8 @@ pub(super) fn dispose(
                 crate::verbose!(
                     "If resuming an incomplete decision: {}\n- No unexpected account in a response: {}\n- Unexpected account in a response: {}",
                     verification_requirements(None),
-                    plan.verified_retry(&finding),
-                    plan.manual_steps(&finding)
+                    plan.verified_retry(item),
+                    plan.manual_steps(item)
                 );
             }
         }
@@ -275,12 +275,12 @@ pub(super) fn dispose(
             crate::verbose!("Recording {} with the review service...", plan.outcome);
             pending
                 .record(reply)
-                .map_err(|failure| plan.warning(id, &finding, failure))?
+                .map_err(|failure| plan.warning(item, &finding, failure))?
         }
     };
     crate::verbose!("Finishing the item...");
     if let Err(error) = prepared.apply_decision(&finding) {
-        return Err(plan.recorded_warning(id, &finding, receipt, error));
+        return Err(plan.recorded_warning(item, &finding, receipt, error));
     }
     crate::verbose!("{} {kind:?} #{}.", crate::success(), item.id());
     if let Receipt::Written { reply, .. } = &receipt {
@@ -296,17 +296,30 @@ const MANUAL_DISMISSAL: &str = "Do not run 'dismiss' again without --dry-run.\n 
 mod tests {
     use super::*;
     use crate::model::ReplyRef;
-    use crate::service::{FINDING_BODY, parse_inline_finding};
+    use crate::service::FINDING_BODY;
 
-    fn finding() -> Finding {
-        parse_inline_finding(Some(-2), "src/a.rs", FINDING_BODY).unwrap()
+    fn inline_item() -> Item {
+        use crate::{
+            actions::{Source, Thread},
+            model::{ActionId, Inline, Review},
+        };
+        let review: Review = serde_json::from_value(
+            serde_json::json!({"id":10,"state":"COMMENT","user":{"id":-2,"login":"forgejo-actions"}}),
+        )
+        .unwrap();
+        let record = serde_json::json!({"id":301,"user":{"id":-2,"login":"forgejo-actions"},"body":FINDING_BODY,"path":"src/a.rs","position":3,"pull_request_review_id":10});
+        let root = Inline::in_review(record, &review, "maintainer").unwrap();
+        Item {
+            id: ActionId::new(301).unwrap(),
+            source: Source::Thread(Thread::find(vec![root], 301).unwrap()),
+        }
     }
 
     #[test]
     fn inline_dismissal_recovery_requires_an_open_conversation_with_a_verified_anchor() {
         assert_eq!(
             plan(Kind::Dismissed)
-                .manual_steps(&finding())
+                .manual_steps(&inline_item())
                 .strip_prefix(MANUAL_DISMISSAL)
                 .unwrap(),
             " Resolve the inline conversation only if you can verify in Forgejo that the snapshot includes every comment, including replies, and anchorId identifies the first comment. Stop if grouping or order is uncertain. Verify in Forgejo that the conversation is open. A null resolver in the snapshot may mean the server omitted it. Resolve only if the target is not from vercel and your status on every other non-vercel finding in that conversation is one of: agreed, acknowledged, dismissed."
@@ -316,7 +329,7 @@ mod tests {
     #[test]
     fn reopening_after_a_login_correction_clears_other_status_reactions() {
         assert_eq!(
-            plan(Kind::Reopened).manual_steps(&finding()),
+            plan(Kind::Reopened).manual_steps(&inline_item()),
             "Do not run 'reopen' again without --dry-run.\n   Finish only the missing steps manually from the intended account: reopen the conversation if you resolved it, then add eyes. Remove your other status reactions (confused, +1, -1, rocket, hooray)."
         );
     }
@@ -347,10 +360,11 @@ mod tests {
 
     #[test]
     fn finishing_an_existing_decision_needs_no_reply_url() {
+        let item = inline_item();
         let warning = plan(Kind::Reopened)
             .warning(
-                301,
-                &finding(),
+                &item,
+                &item.service_finding().unwrap(),
                 Failure::Recorded {
                     receipt: Receipt::Existing { id: "D1".into() },
                     error: anyhow!("timeout"),
@@ -366,10 +380,11 @@ mod tests {
 
     #[test]
     fn a_failed_write_after_a_reply_reports_the_url_and_warns_against_repeating_it() {
+        let item = inline_item();
         let warning = plan(Kind::Reopened)
             .warning(
-                301,
-                &finding(),
+                &item,
+                &item.service_finding().unwrap(),
                 Failure::UnverifiedWrite {
                     reply: ReplyRef::new(501, Some("https://forge.test/#501".into())).unwrap(),
                     error: anyhow!("write failed"),
@@ -395,10 +410,11 @@ mod tests {
 
     #[test]
     fn confirmation_failure_reports_the_recorded_decision_and_existing_reply_id() {
+        let item = inline_item();
         let warning = plan(Kind::Dismissed)
             .warning(
-                301,
-                &finding(),
+                &item,
+                &item.service_finding().unwrap(),
                 Failure::Recorded {
                     receipt: Receipt::Written {
                         id: "D1".into(),
@@ -437,7 +453,7 @@ mod standalone {
     #[test]
     fn standalone_reopening_after_a_login_correction_needs_no_conversation_step() {
         assert_eq!(
-            plan(Kind::Reopened).manual_steps(&comment(-2).service_finding().unwrap()),
+            plan(Kind::Reopened).manual_steps(&comment(-2)),
             "Do not run 'reopen' again without --dry-run.\n   Finish only the missing steps manually from the intended account: add eyes. Remove your other status reactions (confused, +1, -1, rocket, hooray)."
         );
     }
@@ -452,10 +468,11 @@ mod standalone {
                 .json_body(json!({"id":501,"user":{"login":"other"}}));
         });
         let error = fixture(&server).add_reaction(401, "hooray").unwrap_err();
+        let item = comment(-2);
         let warning = plan(Kind::Dismissed)
             .recorded_warning(
-                401,
-                &comment(-2).service_finding().unwrap(),
+                &item,
+                &item.service_finding().unwrap(),
                 Receipt::Existing { id: "D1".into() },
                 error,
             )
