@@ -1090,8 +1090,13 @@ impl Forge {
         format!("repos/{}/issues/comments/{id}/reactions", self.slug)
     }
     pub fn required_reactions(&self, id: u64) -> Result<Vec<Reaction>> {
-        self.api
-            .listing(&self.reaction_path(id), serde_json::from_value)
+        let route = self.reaction_path(id);
+        let data = self.api.get(&route)?.data;
+        match data {
+            Value::Null => Ok(Vec::new()),
+            Value::Array(items) => decode_records::<Reaction>(Value::Array(items), &route),
+            _ => bail!("GET {route}: expected a JSON array or null"),
+        }
     }
     pub fn reactions_or_empty_on_404(&self, id: u64) -> Result<Vec<Reaction>> {
         Ok(optional(self.required_reactions(id))?.unwrap_or_default())
