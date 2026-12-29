@@ -374,22 +374,35 @@ fn an_inline_reply_without_a_finding_still_accepts_replies() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn preview_refuses_an_unverifiable_reopen() {
-    let server = MockServer::start();
-    prepare(&server, json!([{"id":10,"state":"COMMENT"}]));
+fn inline_start(server: &MockServer, comments: &str) {
+    prepare(server, json!([{"id":10,"state":"COMMENT"}]));
     server.mock(|when, then| {
         when.method(GET)
             .path("/api/v1/repos/owner/repo/issues/comments/401");
         then.status(204);
     });
-    server.mock(|when,then|{when.method(GET).path("/api/v1/repos/owner/repo/pulls/7/reviews/10/comments");
-        then.json_body(json!([{"id":401,"position":3,"pull_request_review_id":10,"resolver":{"login":"maintainer"}}]));});
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v1/repos/owner/repo/pulls/7/reviews/10/comments");
+        then.body(comments);
+    });
     server.mock(|when, then| {
         when.method(GET)
             .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
         then.json_body(json!([]));
     });
+}
+
+#[test]
+fn preview_refuses_an_unverifiable_reopen() {
+    let server = MockServer::start();
+    inline_start(
+        &server,
+        r#"[
+            {"id":401, "position":3, "pull_request_review_id":10,
+             "resolver":{"login": "maintainer"}}
+        ]"#,
+    );
     let error = actions::run(&fixture(&server), actions::Verb::Start, 401, "", true).unwrap_err();
     assert!(
         error
@@ -402,22 +415,15 @@ fn preview_refuses_an_unverifiable_reopen() {
 #[test]
 fn start_checks_undated_ownership_before_changing_reactions() {
     let server = MockServer::start();
-    prepare(&server, json!([{"id":10,"state":"COMMENT"}]));
-    server.mock(|when, then| {
-        when.method(GET)
-            .path("/api/v1/repos/owner/repo/issues/comments/401");
-        then.status(204);
-    });
-    server.mock(|when,then|{when.method(GET).path("/api/v1/repos/owner/repo/pulls/7/reviews/10/comments");
- then.json_body(json!([
- {"id":401,"path":"src/a","position":3,"pull_request_review_id":10,"created_at":"2026-01-02T00:00:00Z"},
- {"id":402,"path":"src/a","position":3,"pull_request_review_id":10,"resolver":{"login":"maintainer"}}
- ]));});
-    server.mock(|when, then| {
-        when.method(GET)
-            .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
-        then.json_body(json!([]));
-    });
+    inline_start(
+        &server,
+        r#"[
+            {"id":401, "path":"src/a", "position":3,
+             "pull_request_review_id":10, "created_at":"2026-01-02T00:00:00Z"},
+            {"id":402, "path":"src/a", "position":3,
+             "pull_request_review_id":10, "resolver":{"login": "maintainer"}}
+        ]"#,
+    );
     let post = server.mock(|when, then| {
         when.method(POST);
         then.status(204);
@@ -1692,19 +1698,13 @@ fn an_acknowledged_item_that_disappears_cannot_count_as_resolved() {
 #[test]
 fn duplicate_resolvers_stop_start_before_any_reopening() {
     let server = MockServer::start();
-    prepare(&server, json!([{"id":10,"state":"COMMENT"}]));
-    server.mock(|when, then| {
-        when.method(GET)
-            .path("/api/v1/repos/owner/repo/issues/comments/401");
-        then.status(204);
-    });
-    server.mock(|when,then|{when.method(GET).path("/api/v1/repos/owner/repo/pulls/7/reviews/10/comments");
-        then.body(r#"[{"id":401,"path":"src/a","position":3,"pull_request_review_id":10,"resolver":{"login":"other"},"resolver":{"login":"maintainer"}}]"#);});
-    server.mock(|when, then| {
-        when.method(GET)
-            .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
-        then.json_body(json!([]));
-    });
+    inline_start(
+        &server,
+        r#"[
+            {"id":401, "path":"src/a", "position":3,
+             "pull_request_review_id":10, "resolver":{"login": "other"}, "resolver":{"login": "maintainer"}}
+        ]"#,
+    );
     let delete = server.mock(|when, then| {
         when.method(DELETE);
         then.status(500);
