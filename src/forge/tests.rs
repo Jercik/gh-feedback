@@ -330,19 +330,19 @@ fn every_published_listing_checks_comment_identity_before_resolution() {
 }
 
 #[test]
-fn conflicting_review_copies_cannot_hide_a_draft_transition() {
+fn conflicting_bodies_of_the_same_published_review_are_rejected() {
     let server = MockServer::start();
     standard(&server);
     reviews(
         &server,
         "1",
-        json!([{"id":11,"state":"PENDING","body":"Draft"}]),
+        json!([{"id":11,"state":"COMMENT","body":"Original"}]),
     );
     reviews(&server, "2", json!([]));
     reviews(
         &server,
         "3",
-        json!([{"id":11,"state":"COMMENT","body":"Submitted"}]),
+        json!([{"id":11,"state":"COMMENT","body":"Edited"}]),
     );
     let error = fixture(&server).reviews().unwrap_err();
     assert!(
