@@ -2,7 +2,7 @@ use super::{Finish, Item, dismissed, refusal, reply_reference, report_reply};
 use crate::{
     forge::{Forge, UpdateError},
     model::Status,
-    service::{Decision, Failure, Finding, Kind, Receipt},
+    service::{Decision, Failure, Finding, Kind, Receipt, Service},
 };
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -211,24 +211,7 @@ pub(super) fn dispose(
     kind: Kind,
     message: &str,
     dry_run: bool,
-) -> Result<()> {
-    execute(
-        forge,
-        item,
-        kind,
-        message,
-        dry_run,
-        |forge, finding, action, rationale| Decision::read(forge, finding, action, rationale),
-    )
-}
-
-fn execute(
-    forge: &Forge,
-    item: &Item,
-    kind: Kind,
-    message: &str,
-    dry_run: bool,
-    lookup: impl for<'a> FnOnce(&Forge, &'a Finding, Kind, &'a str) -> Result<Decision<'a>>,
+    connect: impl FnOnce() -> Result<Service>,
 ) -> Result<()> {
     let id = item.id();
     let plan = plan(kind);
@@ -239,7 +222,7 @@ fn execute(
     let access = (plan.check)(id, transition.status())?;
 
     let prepared = plan.finish.prepare(&transition);
-    let read = || lookup(forge, &finding, kind, message);
+    let read = || Decision::check(connect()?, forge.pr, &finding, kind, message);
     let (prepared, decision) = match prepared {
         Ok(prepared) => (prepared, read()?),
         Err(error) if dry_run => {
@@ -440,6 +423,7 @@ mod tests {
 mod standalone {
     use super::*;
     use crate::forge::fixture;
+    use crate::service::recorded;
     use httpmock::prelude::*;
     use serde_json::json;
 
@@ -592,13 +576,13 @@ mod standalone {
             when.method(DELETE);
             then.status(500);
         });
-        let error = execute(
+        let error = dispose(
             &fixture(&server),
             &item,
             Kind::Reopened,
             "Decision",
             false,
-            |_, _, _, _| Ok(Decision::Recorded(Receipt::Existing { id: "D1".into() })),
+            || Ok(recorded(&server, Kind::Reopened, "Decision")),
         )
         .unwrap_err();
         assert!(
@@ -675,14 +659,9 @@ mod standalone {
             when.method(DELETE);
             then.status(500);
         });
-        let error = execute(
-            &fixture(&server),
-            &item,
-            kind,
-            "Decision",
-            false,
-            |_, _, _, _| Ok(Decision::Recorded(Receipt::Existing { id: "D1".into() })),
-        )
+        let error = dispose(&fixture(&server), &item, kind, "Decision", false, || {
+            Ok(recorded(&server, kind, "Decision"))
+        })
         .unwrap_err();
         let warning = error.to_string();
         assert!(
@@ -711,13 +690,13 @@ mod standalone {
             when.method(DELETE);
             then.status(500);
         });
-        let error = execute(
+        let error = dispose(
             &fixture(&server),
             &item,
             Kind::Reopened,
             "New evidence",
             false,
-            |_, _, _, _| panic!("unexpected service access"),
+            || panic!("unexpected service access"),
         )
         .unwrap_err();
         assert!(
@@ -742,13 +721,13 @@ mod standalone {
             when.method(DELETE);
             then.status(500);
         });
-        let error = execute(
+        let error = dispose(
             &fixture(&server),
             &item,
             Kind::Reopened,
             "New evidence",
             false,
-            |_, _, _, _| panic!("unexpected service access"),
+            || panic!("unexpected service access"),
         )
         .unwrap_err();
         assert_eq!(
@@ -763,13 +742,13 @@ mod standalone {
     fn reopening_preview_reports_a_matching_decision_even_when_ownership_is_unknown() {
         let server = MockServer::start();
         let item = undated_finding(&server);
-        let error = execute(
+        let error = dispose(
             &fixture(&server),
             &item,
             Kind::Reopened,
             "New evidence",
             true,
-            |_, _, _, _| Ok(Decision::Recorded(Receipt::Existing { id: "D1".into() })),
+            || Ok(recorded(&server, Kind::Reopened, "New evidence")),
         )
         .unwrap_err();
         assert_eq!(
@@ -782,13 +761,13 @@ mod standalone {
     fn reopening_preview_preserves_the_ordering_error_when_the_lookup_fails() {
         let server = MockServer::start();
         let item = undated_finding(&server);
-        let error = execute(
+        let error = dispose(
             &fixture(&server),
             &item,
             Kind::Reopened,
             "New evidence",
             true,
-            |_, _, _, _| anyhow::bail!("service unavailable"),
+            || anyhow::bail!("service unavailable"),
         )
         .unwrap_err();
         assert_eq!(
@@ -900,13 +879,13 @@ mod standalone {
             when.method(DELETE);
             then.status(500);
         });
-        let error = execute(
+        let error = dispose(
             &fixture(&server),
             &item,
             Kind::Dismissed,
             "Decision",
             false,
-            |_, _, _, _| Ok(Decision::Recorded(Receipt::Existing { id: "D1".into() })),
+            || Ok(recorded(&server, Kind::Dismissed, "Decision")),
         )
         .unwrap_err();
         assert!(
@@ -964,13 +943,13 @@ mod standalone {
             when.method(DELETE);
             then.status(500);
         });
-        let error = execute(
+        let error = dispose(
             &fixture(&server),
             &item,
             Kind::Dismissed,
             "Decision",
             false,
-            |_, _, _, _| Ok(Decision::Recorded(Receipt::Existing { id: "D1".into() })),
+            || Ok(recorded(&server, Kind::Dismissed, "Decision")),
         )
         .unwrap_err();
         assert!(
@@ -1032,13 +1011,13 @@ mod standalone {
             when.path_includes("/resolution");
             then.status(500);
         });
-        let error = execute(
+        let error = dispose(
             &fixture(&server),
             &item,
             Kind::Dismissed,
             "Decision",
             false,
-            |_, _, _, _| Ok(Decision::Recorded(Receipt::Existing { id: "D1".into() })),
+            || Ok(recorded(&server, Kind::Dismissed, "Decision")),
         )
         .unwrap_err();
         assert!(

@@ -643,7 +643,9 @@ fn apply(forge: &Forge, verb: Verb, item: Item, message: &str, dry_run: bool) ->
     }
     match verb {
         Verb::Disposition(kind) => {
-            disposition::dispose(forge, &item, kind, message, dry_run)?;
+            disposition::dispose(forge, &item, kind, message, dry_run, || {
+                service::Service::connect(&forge.host, &forge.slug)
+            })?;
         }
         Verb::Reply => {
             item.preview("reply (status unchanged)", "reply", message);

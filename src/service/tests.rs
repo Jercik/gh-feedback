@@ -195,3 +195,26 @@ fn refuses_a_redirect_without_following_it() {
     );
     destination.assert_calls(0);
 }
+
+pub(crate) fn recorded(server: &MockServer, kind: Kind, message: &str) -> Service {
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/v1/reviews/01M71ZA6QAKR3HA7G41W0553BN");
+        then.json_body(json!({"review":{"repo":{"forge_host":"forge.test","slug":"owner/repo"}}}));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/v1/reviews/01M71ZA6QAKR3HA7G41W0553BN/claims");
+        then.json_body(json!({
+            "items": [{
+                "id":"01M71ZA6QAKR3HA7G41W0553BP", "anchor":{"path":"src/a"},
+                "disposition":{"current":{
+                    "id":"D1", "kind":kind, "rationale":message,
+                    "created_at":"2026-11-10T11:00:00Z"
+                }}
+            }],
+            "next_after":null
+        }));
+    });
+    service(server)
+}

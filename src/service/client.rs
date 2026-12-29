@@ -9,7 +9,7 @@ use ureq::Agent;
 use ureq::http::Request;
 use url::form_urlencoded;
 
-pub(super) struct Service {
+pub(crate) struct Service {
     pub(super) host: String,
     pub(super) slug: String,
     agent: Agent,

@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 
 use crate::forge::Forge;
 use crate::model::{Issue, PriorReply, ReplyRef};
-use client::Service;
+pub(crate) use client::Service;
+#[cfg(test)]
+pub(crate) use tests::recorded;
 
 const ULID: &str = "[0-9A-HJKMNP-TV-Z]{26}";
 
@@ -184,12 +186,7 @@ impl<'a> Decision<'a> {
         }
     }
 
-    pub fn read(forge: &Forge, finding: &'a Finding, kind: Kind, message: &'a str) -> Result<Self> {
-        let service = Service::connect(&forge.host, &forge.slug)?;
-        Self::check(service, forge.pr, finding, kind, message)
-    }
-
-    fn check(
+    pub(crate) fn check(
         service: Service,
         pr: u64,
         finding: &'a Finding,

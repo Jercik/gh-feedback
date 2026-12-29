@@ -70,7 +70,7 @@ fn service_origin(input: &str) -> Result<String> {
 }
 
 impl Service {
-    pub(super) fn connect(host: &str, slug: &str) -> Result<Self> {
+    pub(crate) fn connect(host: &str, slug: &str) -> Result<Self> {
         let credentials = match (
             env::var_os("REVIEW_SERVICE_URL"),
             env::var_os("REVIEW_CAPABILITY_TOKEN"),
