@@ -397,8 +397,7 @@ mod tests {
     use serde_json::{Value, json};
     #[test]
     fn snapshot_preserves_a_quoted_host_as_one_shell_word() {
-        let server = httpmock::MockServer::start();
-        let mut forge = crate::forge::fixture(&server);
+        let mut forge = crate::forge::fixture_at("https://forge.test/api/v1/".into());
         forge.host = "example'host.test:8443".into();
         assert_eq!(
             snapshot(&forge),
