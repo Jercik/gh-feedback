@@ -298,8 +298,6 @@ mod tests {
     use crate::model::ReplyRef;
     use crate::service::{FINDING_BODY, parse_inline_finding};
 
-    const DISMISSAL_RECOVERY: &str = "If a dismissal stopped partway, check the decision. Run 'dismiss 301 --dry-run --verbose' with the original message and any original --repo and --pr options. Stop and review the finding again if the decision does not match the warning.";
-
     fn finding() -> Finding {
         parse_inline_finding(Some(-2), "src/a.rs", FINDING_BODY).unwrap()
     }
@@ -343,9 +341,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             error.to_string(),
-            format!(
-                "Error: Item #301 is already \"acknowledged\". If an earlier response named another account, inspect the reactions before changing any. Compare the token account with the login stored by fgj. Correct the login only if they differ. If you are resuming a dismissal and the warning gave no disposition ID, stop and review the finding again. 'start' can reopen a conversation you resolved. To clear your final status, use 'start 301' on the same PR first.\n{DISMISSAL_RECOVERY}"
-            )
+            "Error: Item #301 is already \"acknowledged\". If an earlier response named another account, inspect the reactions before changing any. Compare the token account with the login stored by fgj. Correct the login only if they differ. If you are resuming a dismissal and the warning gave no disposition ID, stop and review the finding again. 'start' can reopen a conversation you resolved. To clear your final status, use 'start 301' on the same PR first.\nIf a dismissal stopped partway, check the decision. Run 'dismiss 301 --dry-run --verbose' with the original message and any original --repo and --pr options. Stop and review the finding again if the decision does not match the warning."
         );
     }
 
@@ -365,7 +361,7 @@ mod tests {
             warning.contains("reopened disposition was already recorded"),
             "{warning}"
         );
-        assert!(!warning.contains("reply"), "{warning}");
+        assert!(!warning.to_ascii_lowercase().contains("reply"), "{warning}");
     }
 
     #[test]
