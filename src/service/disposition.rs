@@ -442,9 +442,19 @@ mod tests {
                 "id": "D1", "claim_id": "C1", "kind": "dismissed", "rationale": "Not a defect"
             }}));
         });
-        server.mock(|when,then|{
-            when.path("/v1/reviews/R/claims").query_param_missing("after");
-            then.json_body(json!({"items":[{"id":"other","anchor":{},"disposition":{"current":null}}],"next_after":"next"}));
+        server.mock(|when, then| {
+            when.path("/v1/reviews/R/claims")
+                .query_param_missing("after");
+            then.json_body(json!({
+                "items": [{
+                    "id": "other", "anchor": {},
+                    "disposition": {"current": {
+                        "id": "D1", "kind": "dismissed", "rationale": "Not a defect",
+                        "created_at": "2026-11-10T10:00:00Z"
+                    }}
+                }],
+                "next_after": "next"
+            }));
         });
         server.mock(|when, then| {
             when.path("/v1/reviews/R/claims")
