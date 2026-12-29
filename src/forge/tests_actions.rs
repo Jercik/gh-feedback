@@ -1420,11 +1420,6 @@ fn overflowing_number_after_user_cannot_hide_a_reaction_author() {
 }
 
 #[test]
-fn duplicate_id_field_cannot_hide_a_reaction_author() {
-    unexpected_author(r#"{"user":{"login":"other"},"id":501,"id":501}"#);
-}
-
-#[test]
 fn duplicate_login_field_cannot_hide_a_reaction_author() {
     unexpected_author(r#"{"user":{"login":"other","login":"other"}}"#);
 }
@@ -1446,6 +1441,20 @@ fn invalid_bytes_inside_user_data_cannot_hide_a_later_reaction_author() {
 
 fn unexpected_author(receipt: impl AsRef<[u8]>) {
     let receipt = receipt.as_ref();
+    strict_json::read(receipt).unwrap_err();
+    let request = Request::Post {
+        body: &Value::Null,
+        viewer: "maintainer",
+    };
+    assert_eq!(
+        request.wrong_author(AuthorEvidence::Unconfirmed(receipt)),
+        Some(("other".into(), "maintainer"))
+    );
+}
+
+#[test]
+fn duplicate_id_field_cannot_hide_a_reaction_author() {
+    let receipt = r#"{"user":{"login":"other"},"id":501,"id":501}"#;
     let server = MockServer::start();
     issue(&server, Value::Null);
     let add = server.mock(|when, then| {
