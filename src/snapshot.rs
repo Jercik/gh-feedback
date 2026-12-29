@@ -1,9 +1,6 @@
 use crate::{
     forge::Forge,
-    model::{
-        Comments, Conversation, FindingState, Inline, Issues, Kind, Pull, Reviews, Snapshot,
-        ViewerState,
-    },
+    model::{Comments, Conversation, Inline, Issues, Kind, Pull, Reviews, Snapshot},
 };
 use anyhow::Result;
 use std::collections::HashSet;
@@ -90,12 +87,9 @@ fn pass(forge: &Forge, viewer: &str, pass: usize) -> Result<(Pull, Comments, Vec
         "pass {pass} finished fetching reviews (X-Total-Count {})",
         comments.reviews.total_count
     );
-    let finding = |id, dismissible: bool| -> Result<FindingState> {
-        Ok(ViewerState::for_viewer(forge.required_reactions(id)?, viewer, dismissible).into())
-    };
     for r in &mut comments.reviews.records {
         if let Some(id) = r.backing_comment_id {
-            r.finding = finding(id, false)?;
+            r.finding = forge.viewer_state(id, None, Some(viewer))?.into();
         }
     }
     for c in comments
@@ -104,12 +98,16 @@ fn pass(forge: &Forge, viewer: &str, pass: usize) -> Result<(Pull, Comments, Vec
         .flat_map(|group| &mut group.comments)
     {
         if c.kind == Kind::Finding {
-            c.finding = finding(c.id, c.service_finding.is_some())?;
+            c.finding = forge
+                .viewer_state(c.id, c.service_finding.as_ref(), Some(viewer))?
+                .into();
         }
     }
     for c in &mut comments.issue_comments.records {
         if c.kind == Kind::Finding {
-            c.finding = finding(c.id, c.service_finding().is_some())?;
+            c.finding = forge
+                .viewer_state(c.id, c.service_finding().as_ref(), Some(viewer))?
+                .into();
         }
     }
     verbose!(

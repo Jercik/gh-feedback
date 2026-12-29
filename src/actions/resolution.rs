@@ -284,12 +284,9 @@ fn plan(forge: &Forge, original: &Inline, intent: Intent) -> Result<Plan> {
             start_plan(members, forge.viewer()?, previous).map(Plan::from)
         }
         Intent::Settle => settlement_plan(members, |sibling| {
-            Ok(ViewerState::for_viewer(
-                forge.required_reactions(sibling.id)?,
-                forge.viewer()?,
-                sibling.service_finding.is_some(),
-            )
-            .status)
+            Ok(forge
+                .action_state(sibling.id, sibling.service_finding.as_ref())?
+                .status)
         }),
     }
 }
@@ -336,13 +333,9 @@ pub(super) fn reopen(
 ) -> Result<bool, UpdateError> {
     let intent = Intent::Start(previous);
     let next = plan(forge, original, intent).map_err(UpdateError::Unchanged)?;
-    let current = ViewerState::for_viewer(
-        forge
-            .required_reactions(original.id)
-            .map_err(UpdateError::Unchanged)?,
-        forge.viewer().map_err(UpdateError::Unchanged)?,
-        original.service_finding.is_some(),
-    );
+    let current = forge
+        .action_state(original.id, original.service_finding.as_ref())
+        .map_err(UpdateError::Unchanged)?;
     if !prior.same_markers(&current) {
         return Err(UpdateError::Unchanged(anyhow::anyhow!(
             "Status reactions on #{} changed while checking the conversation. Review the current status before retrying.",

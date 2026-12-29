@@ -262,12 +262,12 @@ impl Item {
         Ok(())
     }
 
+    fn viewer_state(&self, forge: &Forge) -> Result<ViewerState> {
+        forge.action_state(self.id(), self.service_finding().as_ref())
+    }
+
     fn transition<'a>(&'a self, forge: &'a Forge) -> Result<StatusTransition<'a>> {
-        let prior = ViewerState::for_viewer(
-            forge.required_reactions(self.id())?,
-            forge.viewer()?,
-            self.service_finding().is_some(),
-        );
+        let prior = self.viewer_state(forge)?;
         Ok(StatusTransition {
             item: self,
             forge,
@@ -309,13 +309,10 @@ impl StatusTransition<'_> {
         Ok(())
     }
     fn verify_unchanged_markers(&self, context: &str) -> Result<(), UpdateError> {
-        let current = ViewerState::for_viewer(
-            self.forge
-                .required_reactions(self.item.id())
-                .map_err(UpdateError::Unchanged)?,
-            self.forge.viewer().map_err(UpdateError::Unchanged)?,
-            self.item.service_finding().is_some(),
-        );
+        let current = self
+            .item
+            .viewer_state(self.forge)
+            .map_err(UpdateError::Unchanged)?;
         if !self.prior.same_markers(&current) {
             return Err(UpdateError::Unchanged(anyhow::anyhow!(
                 "Status reactions on #{} changed {context}. Review the current status before retrying.",
@@ -542,14 +539,10 @@ impl Prepared<'_, '_> {
                 }
                 transition.set_reactions(status)?;
                 if status == Status::Dismissed && transition.item.inline().is_some() {
-                    let current = ViewerState::for_viewer(
-                        transition
-                            .forge
-                            .required_reactions(transition.item.id())
-                            .map_err(UpdateError::Failed)?,
-                        transition.forge.viewer().map_err(UpdateError::Failed)?,
-                        transition.item.service_finding().is_some(),
-                    );
+                    let current = transition
+                        .item
+                        .viewer_state(transition.forge)
+                        .map_err(UpdateError::Failed)?;
                     if !current.status.settled() {
                         return Err(UpdateError::Failed(anyhow::anyhow!(
                             "Status reactions on #{} are now \"{}\" instead of settled; skipped resolving its conversation. Review the current status before retrying.",

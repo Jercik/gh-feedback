@@ -2,7 +2,7 @@ mod receipt_authors;
 use crate::{
     model::{
         ActionId, ConfirmedResolver, Inline, Issue, MAX_SAFE, Pull, Reaction, ReplyRef, Review,
-        User, object_record,
+        User, ViewerState, object_record,
     },
     strict_json, tools,
 };
@@ -1081,7 +1081,33 @@ impl Forge {
     fn reaction_path(&self, id: u64) -> String {
         format!("repos/{}/issues/comments/{id}/reactions", self.slug)
     }
-    pub fn required_reactions(&self, id: u64) -> Result<Vec<Reaction>> {
+    pub fn action_state(
+        &self,
+        id: u64,
+        finding: Option<&crate::service::Finding>,
+    ) -> Result<ViewerState> {
+        self.viewer_state(id, finding, None)
+    }
+
+    pub fn viewer_state(
+        &self,
+        id: u64,
+        finding: Option<&crate::service::Finding>,
+        requested: Option<&str>,
+    ) -> Result<ViewerState> {
+        let reactions = self.required_reactions(id)?;
+        let viewer = match requested {
+            Some(viewer) => viewer,
+            None => self.viewer()?,
+        };
+        Ok(ViewerState::for_viewer(
+            reactions,
+            viewer,
+            finding.is_some(),
+        ))
+    }
+
+    fn required_reactions(&self, id: u64) -> Result<Vec<Reaction>> {
         let route = self.reaction_path(id);
         let data = self.api.get(&route)?.data;
         match data {
