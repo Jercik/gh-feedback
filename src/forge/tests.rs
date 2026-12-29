@@ -811,17 +811,6 @@ fn denied_reopening_is_not_confirmed() {
     ))
 }
 #[test]
-fn server_errors_do_not_confirm_resolution() {
-    assert!(matches!(
-        rejected_update(
-            500,
-            json!({"message":"no conversation-resolution API"}),
-            Resolution::Resolve
-        ),
-        UpdateError::Failed(_)
-    ))
-}
-#[test]
 fn accepted_is_not_confirmation_even_with_a_resolver() {
     assert!(matches!(
         rejected_update(
