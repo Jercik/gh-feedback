@@ -804,8 +804,8 @@ mod tests {
     #[test]
     fn a_sibling_read_identifies_the_reaction_that_could_not_be_decoded() {
         assert_eq!(
-            invalid_sibling_reactions(json!([{}])),
-            "GET repos/owner/repo/issues/comments/402/reactions, record 1: missing field `content`"
+            invalid_sibling_reactions(json!([{"content":"+1","user":{"login":"maintainer"}}, {}])),
+            "GET repos/owner/repo/issues/comments/402/reactions, record 2: missing field `content`"
         );
     }
     #[test]
