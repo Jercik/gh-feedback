@@ -456,14 +456,12 @@ impl Finish {
 }
 
 fn settlement_error(error: UpdateError, status: Status, forge: &Forge, id: u64) -> UpdateError {
-    match error {
-        UpdateError::Failed(error) if status == Status::Acknowledged => UpdateError::Failed(
-            anyhow::anyhow!("{error:#}\n{}", resolution::ack_recovery(id, forge)),
-        ),
-        other @ (UpdateError::Failed(_)
-        | UpdateError::Unchanged(_)
-        | UpdateError::AccountMismatch(_)) => other.after_write(),
-    }
+    let error = if status == Status::Acknowledged {
+        error.with_failure_guidance(|| resolution::ack_recovery(id, forge))
+    } else {
+        error
+    };
+    error.after_write()
 }
 
 struct Prepared<'a, 'b> {
@@ -514,11 +512,10 @@ impl Prepared<'_, '_> {
                         action,
                         &transition.prior,
                     )
-                    .map_err(|error| match error {
-                        UpdateError::Failed(report) => UpdateError::Failed(anyhow::anyhow!(
-                            "{report:#}\nThe conversation may already be open. Verify the anchor and resolver in Forgejo before retrying."
-                        )),
-                        other => other,
+                    .map_err(|error| {
+                        error.with_failure_guidance(|| {
+                            "The conversation may already be open. Verify the anchor and resolver in Forgejo before retrying.".to_owned()
+                        })
                     })?;
                     reopened.then_some(original.id)
                 } else {
@@ -528,13 +525,9 @@ impl Prepared<'_, '_> {
                     let Some(id) = reopened_id else {
                         return error;
                     };
-                    let report = anyhow::anyhow!(
-                        "Reopened the conversation for #{id}, but the reaction update did not complete: {error:#}\nCheck your reactions in Forgejo before retrying."
-                    );
-                    match error {
-                        UpdateError::AccountMismatch(_) => UpdateError::AccountMismatch(report),
-                        UpdateError::Failed(_) | UpdateError::Unchanged(_) => UpdateError::Failed(report),
-                    }
+                    error.after_write().map_report(|report| anyhow::anyhow!(
+                        "Reopened the conversation for #{id}, but the reaction update did not complete: {report:#}\nCheck your reactions in Forgejo before retrying."
+                    ))
                 })
             }
             PreparedAction::Settle(status) => {

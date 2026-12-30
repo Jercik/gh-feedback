@@ -42,6 +42,23 @@ impl UpdateError {
         }
     }
 
+    pub fn map_report(self, map: impl FnOnce(anyhow::Error) -> anyhow::Error) -> Self {
+        match self {
+            Self::Unchanged(error) => Self::Unchanged(map(error)),
+            Self::AccountMismatch(error) => Self::AccountMismatch(map(error)),
+            Self::Failed(error) => Self::Failed(map(error)),
+        }
+    }
+
+    pub fn with_failure_guidance(self, guidance: impl FnOnce() -> String) -> Self {
+        match self {
+            Self::Failed(_) => {
+                self.map_report(|error| anyhow::anyhow!("{error:#}\n{}", guidance()))
+            }
+            Self::Unchanged(_) | Self::AccountMismatch(_) => self,
+        }
+    }
+
     pub fn into_report(self) -> anyhow::Error {
         match self {
             Self::AccountMismatch(error) | Self::Unchanged(error) | Self::Failed(error) => error,
