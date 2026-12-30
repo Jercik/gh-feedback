@@ -46,15 +46,30 @@ impl From<Start> for Plan {
     }
 }
 
-fn require_finding(target: &Inline) -> Result<()> {
+fn finding(all: &[Inline], id: u64) -> Result<&Inline> {
+    let target = all.iter().find(|c| c.id == id).ok_or_else(|| {
+        anyhow::anyhow!("could not find inline comment #{id} while checking its resolution")
+    })?;
     if target.kind == Kind::Reply {
         bail!(
             "The inline comment #{} is now a reply. Check the finding in Forgejo before retrying.",
             target.id
         );
     }
-    Ok(())
+    Ok(target)
 }
+
+fn current_finding<'a>(all: &'a [Inline], original: &Inline) -> Result<&'a Inline> {
+    let id = original.id;
+    let target = finding(all, id)?;
+    if target.service_finding != original.service_finding {
+        bail!(
+            "The review-service finding on inline comment #{id} changed. Check the original decision and the current comment in Forgejo before retrying."
+        );
+    }
+    Ok(target)
+}
+
 fn start_plan(members: Members<'_>, viewer: &str, previous: Option<Start>) -> Result<Start> {
     match Assessment::read(members)? {
         Assessment::Verified(conversation)
@@ -86,25 +101,16 @@ struct Members<'a> {
 
 impl<'a> Members<'a> {
     fn collect(all: &'a [Inline], id: u64) -> Result<Self> {
-        let target = all.iter().find(|c| c.id == id).ok_or_else(|| {
-            anyhow::anyhow!("could not find inline comment #{id} while checking its resolution")
-        })?;
-        require_finding(target)?;
-        Ok(Self {
+        Ok(Self::containing(all, finding(all, id)?))
+    }
+
+    fn containing(all: &'a [Inline], target: &'a Inline) -> Self {
+        Self {
             target,
             group: crate::model::Matches::containing(all, target),
-        })
-    }
-    fn current(all: &'a [Inline], original: &Inline) -> Result<Self> {
-        let id = original.id;
-        let members = Self::collect(all, id)?;
-        if members.target.service_finding != original.service_finding {
-            bail!(
-                "The review-service finding on inline comment #{id} changed. Check the original decision and the current comment in Forgejo before retrying."
-            );
         }
-        Ok(members)
     }
+
     fn siblings(&self) -> impl Iterator<Item = &'a Inline> {
         self.group.comments().filter(|other| {
             other.id != self.target.id && other.kind != Kind::Reply && !other.user.ignored()
@@ -266,16 +272,18 @@ enum Plan {
 pub(super) fn confirm_dismissal(forge: &Forge, original: &Inline) -> Result<()> {
     let review = forge.published_actions_review(original.pull_request_review_id)?;
     let comments = forge.inline(std::iter::once(&review), forge.viewer()?)?;
-    Members::current(&comments, original).map(drop)
+    current_finding(&comments, original)?;
+    Ok(())
 }
 
 fn plan(forge: &Forge, original: &Inline, intent: Intent) -> Result<Plan> {
     let (_, reviews) = forge.reviews()?;
     let all = forge.published(&reviews, forge.viewer()?)?;
-    let members = Members::current(&all, original).map_err(|error| match intent {
+    let target = current_finding(&all, original).map_err(|error| match intent {
         Intent::Start(_) => anyhow::anyhow!("Reopen failed: {error}"),
         Intent::Settle | Intent::ReopenIfOwned(_) => error,
     })?;
+    let members = Members::containing(&all, target);
     match intent {
         Intent::Start(previous) => {
             start_plan(members, forge.viewer()?, Some(previous)).map(Plan::from)
@@ -668,7 +676,7 @@ mod tests {
                 Anchor {
                     comment,review:7},Resolution::Resolve) if comment.get()==2
         ));
-        let error = Members::current(&all, &all[1]).err().unwrap();
+        let error = current_finding(&all, &all[1]).err().unwrap();
         assert!(
             error
                 .to_string()
