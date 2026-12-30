@@ -359,10 +359,6 @@ mod tests {
             }));
         });
         let api = service(&server);
-        let current = api.current(&finding())?.unwrap();
-        assert!(current.matches(Kind::Reopened, "New evidence"));
-        assert!(!current.matches(Kind::Dismissed, "New evidence"));
-        assert!(!current.matches(Kind::Reopened, "Other"));
         use crate::service::Decision;
         let subject = finding();
         let existing = Decision::check(
@@ -396,11 +392,10 @@ mod tests {
             inline_path: None,
             ..finding()
         };
-        assert!(
-            api.current(&standalone)?
-                .unwrap()
-                .matches(Kind::Reopened, "New evidence")
-        );
+        let current = api.current(&standalone)?.unwrap();
+        assert!(current.matches(Kind::Reopened, "New evidence"));
+        assert!(!current.matches(Kind::Dismissed, "New evidence"));
+        assert!(!current.matches(Kind::Reopened, "Other"));
         let wrong_repo = Service::new(
             "forge.test",
             "owner/other",
