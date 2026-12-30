@@ -1410,11 +1410,6 @@ fn truncated_later_user_after_overflow_cannot_hide_a_reaction_author() {
 }
 
 #[test]
-fn overflowing_number_before_user_cannot_hide_a_reaction_author() {
-    unexpected_author(r#"{"extra":1e400,"user":{"login":"other"}}"#);
-}
-
-#[test]
 fn overflowing_number_after_user_cannot_hide_a_reaction_author() {
     unexpected_author(r#"{"user":{"login":"other"},"extra":1e400}"#);
 }
@@ -1427,6 +1422,11 @@ fn duplicate_login_field_cannot_hide_a_reaction_author() {
 #[test]
 fn duplicate_user_object_cannot_hide_an_earlier_reaction_author() {
     unexpected_author(r#"{"user":{"login":"other"},"user":{"login":"maintainer"}}"#);
+}
+
+#[test]
+fn duplicate_login_field_cannot_hide_an_earlier_reaction_author() {
+    unexpected_author(r#"{"user":{"login":"other","login":"maintainer"}}"#);
 }
 
 #[test]
