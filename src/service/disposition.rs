@@ -381,7 +381,13 @@ mod tests {
         };
         assert_eq!(receipt.id(), "D1");
         assert!(receipt.reply().is_none());
-        let changed = Decision::check(service(&server), 7, &subject, Kind::Dismissed, "Why")?;
+        let changed = Decision::check(
+            service(&server),
+            7,
+            &subject,
+            Kind::Dismissed,
+            "New evidence",
+        )?;
         assert_eq!(
             changed.current_decision(),
             "Current disposition \"D1\" differs in action or message."
@@ -389,18 +395,21 @@ mod tests {
         let Decision::Pending(pending) = changed else {
             panic!("a different decision cannot be reused")
         };
-        let old = reply(501, "Why", "2026-11-10T10:59:59Z");
+        let old = reply(501, "New evidence", "2026-11-10T10:59:59Z");
         assert!(pending.reusable(vec![old]).is_none());
-        let newer = reply(502, "Why", "2026-11-10T11:00:01Z");
+        let newer = reply(502, "New evidence", "2026-11-10T11:00:01Z");
         assert_eq!(pending.reusable(vec![newer]).unwrap().id(), 502);
         let standalone = Finding {
             inline_path: None,
             ..finding()
         };
-        let current = api.current(&standalone)?.unwrap();
-        assert!(current.action.matches(Kind::Reopened, "New evidence"));
-        assert!(!current.action.matches(Kind::Dismissed, "New evidence"));
-        assert!(!current.action.matches(Kind::Reopened, "Other"));
+        let changed_message =
+            Decision::check(service(&server), 7, &standalone, Kind::Reopened, "Other")?;
+        assert_eq!(
+            changed_message.current_decision(),
+            "Current disposition \"D1\" differs in action or message."
+        );
+        assert!(matches!(changed_message, Decision::Pending(_)));
         let wrong_repo = Service::new(
             "forge.test",
             "owner/other",
