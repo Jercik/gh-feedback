@@ -65,15 +65,15 @@ impl Status {
 // Serde's struct decoder also accepts positional arrays. Use the remote
 // derive for the fields and require an object at the Deserialize boundary.
 macro_rules! object_record {
-    (serialize $message:literal; $(#[$attr:meta])* $vis:vis struct $record:ident $fields:tt) => {
-        object_record!($message; #[derive(serde::Serialize)] $(#[$attr])* $vis struct $record $fields);
+    (serialize $noun:literal; $(#[$attr:meta])* $vis:vis struct $record:ident $fields:tt) => {
+        object_record!($noun; #[derive(serde::Serialize)] $(#[$attr])* $vis struct $record $fields);
         impl serde::Serialize for $record {
             fn serialize<S: serde::Serializer>(&self, output: S) -> Result<S::Ok, S::Error> {
                 Self::serialize(self, output)
             }
         }
     };
-    ($message:literal; $(#[$attr:meta])* $vis:vis struct $record:ident $fields:tt) => {
+    ($noun:literal; $(#[$attr:meta])* $vis:vis struct $record:ident $fields:tt) => {
         #[derive(serde::Deserialize)]
         #[serde(remote = "Self")]
         $(#[$attr])*
@@ -84,7 +84,7 @@ macro_rules! object_record {
                 impl<'de> serde::de::Visitor<'de> for Object {
                     type Value = $record;
                     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                        f.write_str($message.trim_start_matches("expected "))
+                        f.write_str($noun)
                     }
                     fn visit_map<A: serde::de::MapAccess<'de>>(
                         self,
@@ -96,7 +96,7 @@ macro_rules! object_record {
                         self,
                         _seq: A,
                     ) -> Result<$record, A::Error> {
-                        Err(serde::de::Error::custom($message))
+                        Err(serde::de::Error::custom(concat!("expected ", $noun)))
                     }
                 }
                 input.deserialize_any(Object)
@@ -107,7 +107,7 @@ macro_rules! object_record {
 pub(crate) use object_record;
 
 object_record! {
-    serialize "expected a user object or null";
+    serialize "a user object or null";
     #[derive(Default, Debug, Clone, PartialEq, Eq)]
     pub struct User {
         pub id: Option<i64>,
@@ -211,7 +211,7 @@ pub struct PriorReply {
 }
 
 object_record! {
-    "expected a reaction object";
+    "a reaction object";
     #[derive(Debug)]
     pub struct Reaction {
         pub content: String,
@@ -234,7 +234,7 @@ pub enum Kind {
     Reply,
 }
 object_record! {
-    serialize "expected an issue comment object";
+    serialize "an issue comment object";
     #[derive(Debug, Default, PartialEq, Eq, Clone)]
     #[serde(rename_all(serialize = "camelCase"))]
     pub struct Issue {
@@ -259,7 +259,7 @@ object_record! {
     }
 }
 object_record! {
-    serialize "expected a review object";
+    serialize "a review object";
     #[derive(Debug, Default, PartialEq, Eq, Clone)]
     #[serde(rename_all(serialize = "camelCase"))]
     pub struct Review {
@@ -379,7 +379,7 @@ pub struct Comments {
     pub unpublished_inline_comments: Vec<Inline>,
 }
 object_record! {
-    serialize "expected a pull request object";
+    serialize "a pull request object";
     #[derive(Debug, PartialEq, Eq, Default)]
     pub struct Pull {
         pub number: u64,
@@ -418,7 +418,7 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Optio
     T::deserialize(d).map(Some)
 }
 object_record! {
-    serialize "expected a pull request author object";
+    serialize "a pull request author object";
     #[derive(Debug, PartialEq, Eq)]
     pub struct PullUser {
         #[serde(
@@ -431,7 +431,7 @@ object_record! {
     }
 }
 object_record! {
-    serialize "expected a pull request head object";
+    serialize "a pull request head object";
     #[derive(Debug, PartialEq, Eq)]
     pub struct Head {
         pub r#ref: String,
@@ -445,14 +445,14 @@ object_record! {
     }
 }
 object_record! {
-    serialize "expected a repository object";
+    serialize "a repository object";
     #[derive(Debug, PartialEq, Eq)]
     pub struct Repo {
         pub full_name: String,
     }
 }
 object_record! {
-    serialize "expected a pull request base object";
+    serialize "a pull request base object";
     #[derive(Debug, PartialEq, Eq)]
     pub struct Base {
         r#ref: String,
@@ -572,7 +572,7 @@ impl Review {
 }
 
 object_record! {
-    "expected a comment object";
+    "a comment object";
     struct RawInline {
         id: u64,
         #[serde(default, deserialize_with = "nullable")]

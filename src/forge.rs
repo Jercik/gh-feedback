@@ -137,7 +137,7 @@ pub enum Resolution {
 }
 
 object_record! {
-    "expected a comment object";
+    "a comment object";
     struct Receipt {
         #[serde(rename = "user")]
         _user: Option<User>,
