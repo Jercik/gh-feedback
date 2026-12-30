@@ -456,8 +456,9 @@ mod tests {
                 "next_after": "next"
             }));
         });
-        server.mock(|when, then| {
-            when.path("/v1/reviews/R/claims")
+        let replacement = server.mock(|when, then| {
+            when.method(GET)
+                .path("/v1/reviews/R/claims")
                 .query_param("after", "next");
             then.json_body(json!({
                 "items": [{
@@ -477,6 +478,7 @@ mod tests {
         let Failure::Recorded { receipt, error } = failure else {
             panic!("expected recorded disposition")
         };
+        replacement.assert_calls(1);
         assert_eq!(receipt.id(), "D1");
         assert_eq!(
             error.to_string(),
@@ -491,6 +493,10 @@ mod tests {
             when.method(POST).path("/v1/claims/C1/dispositions");
             then.json_body(json!({"disposition":{"id":"D1","claim_id":"C1","kind":"dismissed","rationale":"Other"}}));
         });
+        let confirmation = server.mock(|when, then| {
+            when.method(GET).path("/v1/reviews/R/claims");
+            then.status(500);
+        });
         let subject = finding();
         let pending = dismissal_fixture(&server, &subject, "Why");
         let failure = pending
@@ -500,6 +506,7 @@ mod tests {
         let Failure::UnverifiedWrite { reply, error } = failure else {
             panic!("cannot trust a different rationale")
         };
+        confirmation.assert_calls(0);
         assert_eq!(reply.url(), Some("https://forge.test/#501"));
         assert_eq!(
             error.to_string(),
