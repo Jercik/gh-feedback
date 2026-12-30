@@ -1,7 +1,7 @@
 use super::{
-    Item, Prepared, PreparedAction, ReopenOrigin, dismissed,
+    Item, Prepared, ReopenOrigin, dismissal_steps, dismissed,
     recovery::{OwnershipCheck, Recovery},
-    refusal, reply_reference, report_reply,
+    refusal, reopen_steps, reply_reference, report_reply,
 };
 use crate::{
     forge::{Forge, UpdateError},
@@ -193,10 +193,10 @@ pub(super) fn dispose(
     let access = (plan.check)(id, transition.status())?;
 
     let read = || Decision::check(connect()?, forge.pr, &finding, kind, message);
-    let action = match plan.kind {
-        Kind::Dismissed => PreparedAction::Dismiss,
+    let steps = match plan.kind {
+        Kind::Dismissed => dismissal_steps(),
         Kind::Reopened => match transition.start_plan() {
-            Ok(start) => PreparedAction::Reopen(start, ReopenOrigin::Recorded),
+            Ok(start) => reopen_steps((start, ReopenOrigin::Recorded)),
             Err(error) => {
                 let lookup = dry_run.then(|| read().map(|decision| decision.current_decision()));
                 return Err(OwnershipCheck::Reopen(lookup).refusal(error));
@@ -205,7 +205,7 @@ pub(super) fn dispose(
     };
     let prepared = Prepared {
         transition: &transition,
-        action,
+        steps,
     };
     let decision = read()?;
     crate::verbose!("{}", decision.current_decision());
@@ -278,6 +278,7 @@ fn recovery(item: &Item) -> Recovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::actions::{Completion, Start};
     use crate::model::ReplyRef;
     use crate::service::FINDING_BODY;
 
@@ -299,9 +300,17 @@ mod tests {
     }
 
     #[test]
+    fn inline_question_only_requires_reaction_repair() {
+        assert_eq!(
+            recovery(&inline_item()).manual_response(Status::AwaitingReply, None),
+            "add confused. Remove your other status reactions (eyes, +1, -1, rocket, hooray)."
+        );
+    }
+
+    #[test]
     fn inline_agreement_requires_verified_plus_one_before_resolving() {
         assert_eq!(
-            recovery(&inline_item()).manual_steps(Status::Agreed),
+            recovery(&inline_item()).manual_response(Status::Agreed, Some(Completion::Settle)),
             "add +1. Remove your other status reactions (eyes, confused, -1, rocket, hooray). Run from the intended account:\nPR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7\nContinue only on exit 0. Check the original finding. Stop unless status is agreed and +1 is the only status reaction in viewerReactions. Verify that the selected snapshot conversation contains exactly the same comments as the Forgejo conversation, including replies, and that its anchorId identifies the first comment. Stop if grouping or order is uncertain. Verify in Forgejo that the conversation is open. A null resolver in the snapshot may mean the server omitted it. Confirm that the target is not from vercel and your status on every other non-vercel finding in that conversation is one of: agreed, acknowledged, dismissed. Resolve only if all checks pass. Otherwise leave the conversation open."
         );
     }
@@ -309,7 +318,10 @@ mod tests {
     #[test]
     fn inline_disagreement_requires_verified_minus_one_before_reopening() {
         assert_eq!(
-            recovery(&inline_item()).manual_steps(Status::Disagreed),
+            recovery(&inline_item()).manual_response(
+                Status::Disagreed,
+                Some(Completion::ReopenIfOwned(Start::React.ownership()))
+            ),
             "add -1. Remove your other status reactions (eyes, confused, +1, rocket, hooray). Run from the intended account:\nPR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7\nContinue only on exit 0. Check the original finding. Stop unless status is disagreed and -1 is the only status reaction in viewerReactions. Verify which comments belong together, then verify the first comment and who resolved the conversation in Forgejo. Stop if uncertain. A null resolver in the snapshot may mean the server omitted it. Reopen only if you are still the resolver."
         );
     }

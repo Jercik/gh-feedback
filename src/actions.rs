@@ -391,13 +391,13 @@ impl StatusTransition<'_> {
 
     fn dismiss(&self) -> Result<(), UpdateError> {
         self.verify_target()?;
-        self.set_reactions(Kind::Dismissed.status())?;
+        self.set_reactions(Status::Dismissed)?;
         if self.item.inline().is_some() {
             let current = self
                 .item
                 .viewer_state(self.forge)
                 .map_err(UpdateError::Failed)?;
-            if !current.has_only_status(Kind::Dismissed.status()) {
+            if !current.has_only_status(Status::Dismissed) {
                 return Err(UpdateError::Failed(anyhow::anyhow!(
                     "Unexpected status reactions on #{} (status: {}): expected only the dismissal reaction; skipped resolving its conversation. Review the current status before retrying.",
                     self.item.id(),
@@ -405,10 +405,9 @@ impl StatusTransition<'_> {
                 )));
             }
         }
-        self.complete(Completion::Settle)
-            .map_err(UpdateError::after_write)
+        Ok(())
     }
-    fn reopen(&self, action: Start, origin: ReopenOrigin) -> Result<(), UpdateError> {
+    fn reopen(&self, action: Start, origin: ReopenOrigin) -> Result<Option<u64>, UpdateError> {
         let reopened_id = if let Some(original) = self.item.inline() {
             let reopened =
                 resolution::reopen(self.forge, original, action.ownership(), &self.prior)
@@ -420,7 +419,10 @@ impl StatusTransition<'_> {
             }
             None
         };
-        self.set_reactions(Kind::Reopened.status()).map_err(|error| {
+        Ok(reopened_id)
+    }
+    fn mark_in_progress(&self, reopened_id: Option<u64>) -> Result<(), UpdateError> {
+        self.set_reactions(Status::InProgress).map_err(|error| {
             let Some(id) = reopened_id else {
                 return error;
             };
@@ -481,25 +483,49 @@ fn settlement_preview(status: Status) -> String {
     format!("{}; {}", reaction_preview(status), resolution::preview())
 }
 
+#[derive(Clone, Copy)]
+enum Step<T> {
+    Reopen(T),
+    MarkInProgress,
+    MarkDismissed,
+    Resolve,
+}
+
+fn reopen_steps<T>(plan: T) -> [Step<T>; 2] {
+    [Step::Reopen(plan), Step::MarkInProgress]
+}
+
+fn dismissal_steps<T>() -> [Step<T>; 2] {
+    [Step::MarkDismissed, Step::Resolve]
+}
+
 impl Kind {
-    fn status(self) -> Status {
+    fn steps(self) -> [Step<()>; 2] {
         match self {
-            Self::Reopened => Status::InProgress,
-            Self::Dismissed => Status::Dismissed,
+            Self::Reopened => reopen_steps(()),
+            Self::Dismissed => dismissal_steps(),
         }
     }
 
     fn preview(self) -> String {
-        match self {
-            Self::Reopened => format!("{REOPEN_FIRST}{}", reaction_preview(self.status())),
-            Self::Dismissed => settlement_preview(self.status()),
-        }
+        preview_steps(self.steps(), |(), rest| format!("{REOPEN_FIRST}{rest}"))
     }
+}
+
+fn preview_steps<T>(steps: [Step<T>; 2], reopen: impl Fn(T, String) -> String) -> String {
+    steps
+        .into_iter()
+        .rfold(String::new(), |rest, step| match step {
+            Step::Reopen(plan) => reopen(plan, rest),
+            Step::MarkInProgress => reaction_preview(Status::InProgress) + &rest,
+            Step::MarkDismissed => reaction_preview(Status::Dismissed) + &rest,
+            Step::Resolve => format!("; {}{rest}", resolution::preview()),
+        })
 }
 
 struct Prepared<'a, 'b> {
     transition: &'a StatusTransition<'b>,
-    action: PreparedAction,
+    steps: [Step<(Start, ReopenOrigin)>; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -508,39 +534,39 @@ enum ReopenOrigin {
     Recorded,
 }
 
-#[derive(Clone, Copy)]
-enum PreparedAction {
-    Reopen(Start, ReopenOrigin),
-    Dismiss,
-}
-
 impl<'a, 'b> Prepared<'a, 'b> {
     fn start(transition: &'a StatusTransition<'b>) -> Result<Self> {
         Ok(Self {
             transition,
-            action: PreparedAction::Reopen(
+            steps: reopen_steps((
                 transition
                     .start_plan()
                     .map_err(|error| OwnershipCheck::Start.refusal(error))?,
                 ReopenOrigin::Start,
-            ),
+            )),
         })
     }
 
     fn preview(&self) -> String {
-        match self.action {
-            PreparedAction::Reopen(action, _) => {
-                action.preview(reaction_preview(Kind::Reopened.status()))
-            }
-            PreparedAction::Dismiss => Kind::Dismissed.preview(),
-        }
+        preview_steps(self.steps, |(action, _), rest| action.preview(rest))
     }
 
     fn apply(self) -> Result<(), UpdateError> {
-        match self.action {
-            PreparedAction::Reopen(action, origin) => self.transition.reopen(action, origin),
-            PreparedAction::Dismiss => self.transition.dismiss(),
+        let mut reopened_id = None;
+        for step in self.steps {
+            match step {
+                Step::Reopen((action, origin)) => {
+                    reopened_id = self.transition.reopen(action, origin)?
+                }
+                Step::MarkInProgress => self.transition.mark_in_progress(reopened_id)?,
+                Step::MarkDismissed => self.transition.dismiss()?,
+                Step::Resolve => self
+                    .transition
+                    .complete(Completion::Settle)
+                    .map_err(UpdateError::after_write)?,
+            }
         }
+        Ok(())
     }
 }
 
@@ -688,7 +714,7 @@ fn apply(forge: &Forge, verb: Verb, item: Item, message: &str, dry_run: bool) ->
                         "Warning: {} posted, but status update failed: {e:#}\nDo not repeat {name}. Before changing reactions, verify in Forgejo that the item still represents the finding you replied to. Stop if it changed or you cannot tell. Finish only the missing steps manually from the intended account: {}\n{}",
                         capital(noun),
                         item.recovery(recovery::snapshot(forge))
-                            .manual_steps(outcome),
+                            .manual_response(outcome, completion),
                         reply_reference(&reply)
                     );
                 }

@@ -1,5 +1,5 @@
 use super::{
-    Item, ReopenOrigin, Response, Verb, add_reaction,
+    Item, ReopenOrigin, Response, Step, Verb, add_reaction,
     resolution::{self, Completion, sibling_requirements},
 };
 use crate::{
@@ -93,6 +93,14 @@ fn reopen_checks(lookup: Option<anyhow::Result<String>>) -> String {
     )
 }
 
+fn manual_reactions(outcome: Status) -> String {
+    let others = outcome.other_reactions().collect::<Vec<_>>().join(", ");
+    format!(
+        "{}. Remove your other status reactions ({others}).",
+        add_reaction(outcome)
+    )
+}
+
 fn manual_reopen() -> String {
     format!(
         "Verify which comments belong together, then {VERIFY_OWNERSHIP} {MISSING_RESOLVER} Reopen only if you are still the resolver."
@@ -157,40 +165,50 @@ impl Recovery {
     }
 
     pub(super) fn manual_disposition(&self, name: &str, kind: Kind) -> String {
+        let steps: String = kind
+            .steps()
+            .into_iter()
+            .map(|step| match step {
+                Step::Reopen(()) if self.inline => format!("{} Then ", manual_reopen()),
+                Step::MarkInProgress => manual_reactions(Status::InProgress),
+                Step::MarkDismissed => manual_reactions(Status::Dismissed),
+                Step::Resolve if self.inline => {
+                    self.after_reactions(Status::Dismissed, Completion::Settle)
+                }
+                Step::Reopen(()) | Step::Resolve => String::new(),
+            })
+            .collect();
         format!(
-            "Do not run '{}' again without --dry-run.\n   Finish only the missing steps manually from the intended account: {}\n{}",
-            name,
-            self.manual_steps(kind.status()),
+            "Do not run '{name}' again without --dry-run.\n   Finish only the missing steps manually from the intended account: {steps}\n{}",
             self.final_check()
         )
     }
 
-    pub(super) fn manual_steps(&self, outcome: Status) -> String {
-        let others = outcome.other_reactions().collect::<Vec<_>>().join(", ");
-        let reactions = format!(
-            "{}. Remove your other status reactions ({others}).",
-            add_reaction(outcome)
-        );
-        if !self.inline {
-            return reactions;
-        }
-        if outcome == Status::InProgress {
-            return format!("{} Then {reactions}", manual_reopen());
-        }
-        if outcome.done() {
-            let reaction = outcome.reaction().expect("a final status has a reaction");
-            let action = if outcome.settled() {
-                manual_resolve()
-            } else {
-                manual_reopen()
-            };
-            return format!(
-                "{reactions} Run from the intended account:\n{}\nContinue only on exit 0. Check the original finding. Stop unless status is {} and {reaction} is the only status reaction in viewerReactions. {action}",
-                self.snapshot,
-                outcome.as_str(),
-            );
+    pub(super) fn manual_response(
+        &self,
+        outcome: Status,
+        completion: Option<Completion>,
+    ) -> String {
+        let mut reactions = manual_reactions(outcome);
+        if self.inline
+            && let Some(intent) = completion
+        {
+            reactions.push_str(&self.after_reactions(outcome, intent));
         }
         reactions
+    }
+
+    fn after_reactions(&self, outcome: Status, intent: Completion) -> String {
+        let reaction = outcome.reaction().expect("a final status has a reaction");
+        let action = match intent {
+            Completion::Settle => manual_resolve(),
+            Completion::ReopenIfOwned(_) => manual_reopen(),
+        };
+        format!(
+            " Run from the intended account:\n{}\nContinue only on exit 0. Check the original finding. Stop unless status is {} and {reaction} is the only status reaction in viewerReactions. {action}",
+            self.snapshot,
+            outcome.as_str(),
+        )
     }
 
     fn final_check(&self) -> String {
