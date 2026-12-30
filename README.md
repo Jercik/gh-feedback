@@ -451,7 +451,7 @@ If a response names another account, stop and inspect which replies and reaction
 
 If a step fails after `dismiss` or `reopen` posts or reuses a reply, the command exits 1. A warning that says the reply exists gives its URL or, if Forgejo returned no URL, its comment ID. The Forgejo item and reply numbers identify comments, not the service decision.
 
-If the warning gave no disposition ID, stop and review the finding again. A reply ID cannot identify a service decision.
+If the warning gave no disposition ID, stop and review the finding again.
 
 If the dismissal reaction failed, finish the dismissal before making another status change. Ordinary status commands check reactions, not the service decision, so they can still succeed while the reaction is missing. If you already set another final status, it blocks verification. `start` can reopen a conversation you resolved. If you accept that and want to clear your final status, run `start` on the same item and PR before verification.
 
