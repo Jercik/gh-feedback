@@ -424,6 +424,10 @@ fn manual_steps(status: Status, item: &Item) -> String {
     }
 }
 
+fn settlement_preview(status: Status) -> String {
+    format!("{}; {}", reaction_preview(status), resolution::preview())
+}
+
 impl Finish {
     fn status(&self) -> Status {
         match self {
@@ -433,24 +437,21 @@ impl Finish {
     }
 
     fn preview(&self) -> String {
-        let step = reaction_preview(self.status());
         match self {
-            Self::Start => format!("{REOPEN_FIRST}{step}"),
-            Self::Settle(_) => format!("{step}; {}", resolution::preview()),
+            Self::Start => format!("{REOPEN_FIRST}{}", reaction_preview(Status::InProgress)),
+            Self::Settle(status) => settlement_preview(*status),
         }
     }
 
     fn prepare<'a, 'b>(&self, transition: &'a StatusTransition<'b>) -> Result<Prepared<'a, 'b>> {
-        Ok(match self {
-            Self::Start => {
-                let action = match &transition.item.source {
-                    Source::Thread(thread) => thread.start(transition.forge.viewer()?)?,
-                    Source::Review(_) | Source::Comment(_) => Start::React,
-                };
-                Prepared::Start(transition, action)
-            }
-            Self::Settle(status) => Prepared::Settle(transition, *status),
-        })
+        let action = match self {
+            Self::Start => PreparedAction::Start(match &transition.item.source {
+                Source::Thread(thread) => thread.start(transition.forge.viewer()?)?,
+                Source::Review(_) | Source::Comment(_) => Start::React,
+            }),
+            Self::Settle(status) => PreparedAction::Settle(*status),
+        };
+        Ok(Prepared { transition, action })
     }
 }
 
@@ -465,20 +466,26 @@ fn settlement_error(error: UpdateError, status: Status, forge: &Forge, id: u64) 
     }
 }
 
-enum Prepared<'a, 'b> {
-    Start(&'a StatusTransition<'b>, Start),
-    Settle(&'a StatusTransition<'b>, Status),
+struct Prepared<'a, 'b> {
+    transition: &'a StatusTransition<'b>,
+    action: PreparedAction,
+}
+
+enum PreparedAction {
+    Start(Start),
+    Settle(Status),
 }
 
 impl Prepared<'_, '_> {
     fn preview(&self) -> String {
-        match self {
-            Self::Start(_, action) => action.preview(reaction_preview(Status::InProgress)),
-            Self::Settle(_, status) => Finish::Settle(*status).preview(),
+        match &self.action {
+            PreparedAction::Start(action) => action.preview(reaction_preview(Status::InProgress)),
+            PreparedAction::Settle(status) => settlement_preview(*status),
         }
     }
+
     fn apply_decision(self, finding: &service::Finding) -> Result<(), UpdateError> {
-        let (Self::Start(transition, _) | Self::Settle(transition, _)) = &self;
+        let transition = self.transition;
         let item = transition.item;
         let id = item.id();
         let forge = transition.forge;
@@ -497,8 +504,9 @@ impl Prepared<'_, '_> {
         self.apply()
     }
     fn apply(self) -> Result<(), UpdateError> {
-        match self {
-            Self::Start(transition, action) => {
+        let transition = self.transition;
+        match self.action {
+            PreparedAction::Start(action) => {
                 let reopened_id = if let Some(original) = transition.item.inline() {
                     let reopened = resolution::reopen(
                         transition.forge,
@@ -529,7 +537,7 @@ impl Prepared<'_, '_> {
                     }
                 })
             }
-            Self::Settle(transition, status) => {
+            PreparedAction::Settle(status) => {
                 if status == Status::Dismissed
                     && let Some(original) = transition.item.inline()
                 {
