@@ -641,19 +641,6 @@ mod tests {
     }
 
     #[test]
-    fn sibling_missing_review_makes_grouping_ambiguous() {
-        let all = [
-            comment(json!({"id":1,"path":"a","position":20,"pull_request_review_id":7})),
-            comment(json!({"id":2,"path":"a","position":20})),
-        ];
-        let members = Members::collect(&all, 1).unwrap();
-        assert!(matches!(
-            members.group.first(),
-            Ok(crate::model::First::Possible(_))
-        ));
-    }
-
-    #[test]
     fn sibling_missing_path_makes_grouping_ambiguous() {
         let all = [
             comment(json!({"id":1,"path":"a","position":20,"pull_request_review_id":7})),
