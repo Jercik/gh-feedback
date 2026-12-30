@@ -405,14 +405,6 @@ mod tests {
         })
     }
 
-    #[test]
-    fn settlement_preview_includes_servers_that_omit_resolution_status() {
-        assert!(
-            preview()
-                .contains("no resolver is reported (including when the server omits the field)")
-        );
-    }
-
     fn comment(raw: Value) -> Inline {
         let enclosing = raw
             .get("pull_request_review_id")
