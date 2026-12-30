@@ -9,7 +9,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use resolution::{REOPEN_FIRST, Start, complete, start_for};
-use std::{io, os::fd::AsFd};
+use std::{borrow::Cow, io, os::fd::AsFd};
 
 struct Thread {
     comments: Vec<Inline>,
@@ -148,14 +148,17 @@ impl Item {
             _ => None,
         }
     }
-    fn service_finding(&self) -> Option<service::Finding> {
+    fn service_finding(&self) -> Option<Cow<'_, service::Finding>> {
         match &self.source {
-            Source::Thread(thread) => thread.root().service_finding.clone(),
-            Source::Comment(comment) => comment.service_finding(),
+            Source::Thread(thread) => thread.root().service_finding.as_ref().map(Cow::Borrowed),
+            Source::Comment(comment) => comment.service_finding().map(Cow::Owned),
             Source::Review(_) => None,
         }
     }
-    fn confirmed_service_finding(&self, forge: &Forge) -> Result<Option<service::Finding>> {
+    fn confirmed_service_finding(
+        &self,
+        forge: &Forge,
+    ) -> Result<Option<Cow<'_, service::Finding>>> {
         let finding = self.service_finding();
         if finding.is_some()
             && let Some(comment) = self.inline()
@@ -263,7 +266,7 @@ impl Item {
     }
 
     fn viewer_state(&self, forge: &Forge) -> Result<ViewerState> {
-        forge.action_state(self.id(), self.service_finding().as_ref())
+        forge.action_state(self.id(), self.service_finding().as_deref())
     }
 
     fn transition<'a>(&'a self, forge: &'a Forge) -> Result<StatusTransition<'a>> {
