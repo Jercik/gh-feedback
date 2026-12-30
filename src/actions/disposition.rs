@@ -538,6 +538,13 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
             replies[0].created_at.as_deref(),
             Some("2026-11-10T11:01:00Z")
         );
+
+        let error =
+            crate::actions::apply(&forge, crate::actions::Verb::Start, item, "", true).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Error: Your Forgejo reactions mark item #401 as dismissed. Use 'reopen 401 -m <why>' to reconsider it."
+        );
         Ok(())
     }
 
