@@ -611,7 +611,6 @@ fn reactions_stay_on_the_original_forge() {
 #[test]
 fn redirected_reaction_add_identifies_the_rejected_post() {
     let text = redirect_failure(
-        Forge::add_reaction,
         POST,
         307,
         POST,
@@ -627,14 +626,7 @@ fn redirected_reaction_add_identifies_the_rejected_post() {
 
 #[test]
 fn unconfirmed_reaction_removal_identifies_the_failed_get() {
-    let text = redirect_failure(
-        Forge::remove_reaction,
-        DELETE,
-        303,
-        GET,
-        404,
-        "/moved?private=hidden",
-    );
+    let text = redirect_failure(DELETE, 303, GET, 404, "/moved?private=hidden");
     assert!(
         text.contains("Forgejo GET redirect target failed (404)")
             && text.contains("DELETE")
@@ -644,13 +636,17 @@ fn unconfirmed_reaction_removal_identifies_the_failed_get() {
 }
 
 fn redirect_failure(
-    update: fn(&Forge, u64, &str) -> Result<(), UpdateError>,
     original: Method,
     redirect: u16,
     follow: Method,
     code: u16,
     location: &str,
 ) -> String {
+    let update: fn(&Forge, u64, &str) -> Result<(), UpdateError> = match original {
+        POST => Forge::add_reaction,
+        DELETE => Forge::remove_reaction,
+        method => panic!("unsupported reaction method: {method:?}"),
+    };
     let server = MockServer::start();
     let original = server.mock(|when, then| {
         when.method(original)
