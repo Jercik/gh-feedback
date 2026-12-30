@@ -124,7 +124,7 @@ impl Plan {
                     "The write is unverified and no disposition ID was confirmed. {} Then review the finding again. A matching message alone cannot verify your decision. Do not retry automatically: you could post another reply or override a newer decision.",
                     self.verify(context.id, finding)
                 ),
-                Some(reply),
+                Some(&reply),
             ),
             Failure::Recorded { receipt, error } => {
                 self.recorded_warning(context, finding, receipt, UpdateError::Failed(error))
@@ -151,17 +151,11 @@ impl Plan {
                 format!("{verify}\n{conditions}\n{}", self.verified_retry(context))
             }
         };
-        let (landed, reply) = match receipt {
-            Receipt::Written { reply, .. } => (
-                format!(
-                    "The reply exists and the review service recorded the {outcome} disposition"
-                ),
-                Some(reply),
-            ),
-            Receipt::Existing { .. } => (
-                format!("The {outcome} disposition was already recorded with the review service"),
-                None,
-            ),
+        let reply = receipt.reply();
+        let landed = if reply.is_some() {
+            format!("The reply exists and the review service recorded the {outcome} disposition")
+        } else {
+            format!("The {outcome} disposition was already recorded with the review service")
         };
         Self::format_warning(&landed, error.into_report(), &instruction, reply)
     }
@@ -170,12 +164,12 @@ impl Plan {
         landed: &str,
         error: anyhow::Error,
         instruction: &str,
-        reply: Option<crate::model::ReplyRef>,
+        reply: Option<&crate::model::ReplyRef>,
     ) -> anyhow::Error {
         let mut warning =
             format!("Warning: {landed}, but a later step failed: {error:#}\n{instruction}");
         if let Some(reply) = reply {
-            warning.push_str(&format!("\n{}", reply_reference(&reply)));
+            warning.push_str(&format!("\n{}", reply_reference(reply)));
         }
         anyhow!(warning)
     }
@@ -264,7 +258,7 @@ pub(super) fn dispose(
         return Err(plan.recorded_warning(&recovery(), &finding, receipt, error));
     }
     crate::verbose!("{} {kind:?} #{}.", crate::success(), item.id());
-    if let Receipt::Written { reply, .. } = &receipt {
+    if let Some(reply) = receipt.reply() {
         report_reply(reply);
     }
     Ok(())
@@ -371,7 +365,7 @@ mod tests {
                 &recovery(&item),
                 &item.service_finding().unwrap(),
                 Failure::Recorded {
-                    receipt: Receipt::Existing { id: "D1".into() },
+                    receipt: Receipt::existing("D1".into()),
                     error: anyhow!("timeout"),
                 },
             )
@@ -424,10 +418,7 @@ mod tests {
                 &recovery(&item),
                 &item.service_finding().unwrap(),
                 Failure::Recorded {
-                    receipt: Receipt::Written {
-                        id: "D1".into(),
-                        reply: ReplyRef::new(501, None).unwrap(),
-                    },
+                    receipt: Receipt::written("D1".into(), ReplyRef::new(501, None).unwrap()),
                     error: anyhow!("confirmation timed out"),
                 },
             )
@@ -481,7 +472,7 @@ mod standalone {
             .recorded_warning(
                 &recovery(&item),
                 &item.service_finding().unwrap(),
-                Receipt::Existing { id: "D1".into() },
+                Receipt::existing("D1".into()),
                 error,
             )
             .to_string();

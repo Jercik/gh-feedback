@@ -122,11 +122,8 @@ fn a_failed_confirmation_read_keeps_the_recorded_receipt() {
         panic!("expected recorded disposition")
     };
     assert!(format!("{error:#}").contains("failed (503)"));
-    let Receipt::Written { id, reply } = receipt else {
-        panic!("expected receipt for the write")
-    };
-    assert_eq!(id, "D1");
-    assert_eq!(reply.id(), 501);
+    assert_eq!(receipt.id(), "D1");
+    assert_eq!(receipt.reply().unwrap().id(), 501);
 }
 
 #[test]

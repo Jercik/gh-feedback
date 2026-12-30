@@ -125,16 +125,29 @@ pub enum Kind {
     Reopened,
 }
 
-pub enum Receipt {
-    Existing { id: String },
-    Written { id: String, reply: ReplyRef },
+pub struct Receipt {
+    id: String,
+    reply: Option<ReplyRef>,
 }
 
 impl Receipt {
-    pub fn id(&self) -> &str {
-        match self {
-            Self::Existing { id } | Self::Written { id, .. } => id,
+    pub fn existing(id: String) -> Self {
+        Self { id, reply: None }
+    }
+
+    pub fn written(id: String, reply: ReplyRef) -> Self {
+        Self {
+            id,
+            reply: Some(reply),
         }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn reply(&self) -> Option<&ReplyRef> {
+        self.reply.as_ref()
     }
 }
 
@@ -192,9 +205,7 @@ impl<'a> Decision<'a> {
         if let Some(decision) = &current
             && decision.action.matches(kind, message)
         {
-            return Ok(Self::Recorded(Receipt::Existing {
-                id: decision.id.clone(),
-            }));
+            return Ok(Self::Recorded(Receipt::existing(decision.id.clone())));
         }
         Ok(Self::Pending(Box::new(Pending {
             service,
@@ -230,7 +241,7 @@ impl Pending<'_> {
             Ok(id) => id,
             Err(error) => return Err(Failure::UnverifiedWrite { reply, error }),
         };
-        let receipt = Receipt::Written { id, reply };
+        let receipt = Receipt::written(id, reply);
         if let Err(error) = service.confirm(receipt.id(), finding) {
             return Err(Failure::Recorded { receipt, error });
         }

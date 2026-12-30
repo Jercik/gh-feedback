@@ -201,7 +201,7 @@ pub(super) fn reusable(
 mod tests {
     use super::super::tests::{dismissal_fixture, finding, service};
     use super::*;
-    use crate::service::{Failure, Receipt};
+    use crate::service::Failure;
     use httpmock::prelude::*;
 
     #[test]
@@ -379,7 +379,8 @@ mod tests {
         let Decision::Recorded(receipt) = existing else {
             panic!("a matching decision must be reused")
         };
-        assert!(matches!(receipt, Receipt::Existing { id } if id == "D1"));
+        assert_eq!(receipt.id(), "D1");
+        assert!(receipt.reply().is_none());
         let changed = Decision::check(service(&server), 7, &subject, Kind::Dismissed, "Why")?;
         assert_eq!(
             changed.current_decision(),
