@@ -112,13 +112,13 @@ impl<'a> Members<'a> {
     }
 }
 
-struct Conversation<'a> {
+struct VerifiedConversation<'a> {
     anchor: &'a Inline,
     members: Members<'a>,
 }
 
 enum Assessment<'a> {
-    Verified(Conversation<'a>),
+    Verified(VerifiedConversation<'a>),
     Uncertain(Vec<&'a Inline>),
 }
 
@@ -126,13 +126,13 @@ impl<'a> Assessment<'a> {
     fn read(members: Members<'a>) -> Result<Self> {
         Ok(match members.group.first()? {
             crate::model::First::Verified(anchor) => {
-                Self::Verified(Conversation { anchor, members })
+                Self::Verified(VerifiedConversation { anchor, members })
             }
             crate::model::First::Possible(possible) => Self::Uncertain(possible),
         })
     }
 }
-impl<'a> Conversation<'a> {
+impl<'a> VerifiedConversation<'a> {
     fn find(members: Members<'a>) -> Result<Option<Self>> {
         match Assessment::read(members)? {
             Assessment::Verified(conversation) => Ok(Some(conversation)),
@@ -299,7 +299,7 @@ fn settlement_plan(
     if target.user.ignored() {
         return Ok(Plan::Skip(SkipReason::IgnoredAuthor));
     }
-    let Some(conversation) = Conversation::find(members)? else {
+    let Some(conversation) = VerifiedConversation::find(members)? else {
         return Ok(Plan::Skip(SkipReason::UnknownGrouping));
     };
     if conversation.anchor.resolved_by().is_some() {
@@ -480,9 +480,9 @@ mod tests {
             snapshot[0].resolver.as_ref().unwrap().author(),
             "maintainer"
         );
-        assert!(Conversation::find(Members::collect(&all, all[0].id).unwrap()).is_err());
+        assert!(VerifiedConversation::find(Members::collect(&all, all[0].id).unwrap()).is_err());
         assert_eq!(
-            Conversation::find(Members::collect(&all[1..], all[1].id).unwrap())
+            VerifiedConversation::find(Members::collect(&all[1..], all[1].id).unwrap())
                 .unwrap()
                 .unwrap()
                 .address()
@@ -950,7 +950,7 @@ mod tests {
             reopening(7, 1)
         );
         assert_eq!(
-            Conversation::find(Members::collect(&all, all[0].id).unwrap())
+            VerifiedConversation::find(Members::collect(&all, all[0].id).unwrap())
                 .unwrap()
                 .unwrap()
                 .address()
