@@ -771,7 +771,7 @@ fn resolution_transport_failures_keep_the_request_path_and_cause() {
         .update_resolution(
             Anchor {
                 review: 8,
-                comment: ActionId::new(7).unwrap(),
+                comment: SafeForgejoId::new(7).unwrap(),
             },
             Resolution::Resolve,
         )
@@ -791,7 +791,10 @@ fn invalid_resolution_endpoints_are_rejected_before_writing() {
 }
 const TARGET: Anchor = Anchor {
     review: 8,
-    comment: ActionId::new(7).unwrap(),
+    comment: match SafeForgejoId::new(7) {
+        Ok(id) => id,
+        Err(_) => panic!("7 is a valid Forgejo ID"),
+    },
 };
 fn rejected_resolution(status: u16) -> UpdateError {
     let server = MockServer::start();

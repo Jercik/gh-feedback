@@ -769,7 +769,7 @@ mod tests {
             json!({"id":10,"path":"a","position":1,"pull_request_review_id":7,"resolver":{"login":"maintainer"}}),
         );
         let item = Item {
-            id: crate::model::ActionId::new(10).unwrap(),
+            id: crate::model::SafeForgejoId::new(10).unwrap(),
             source: Source::Thread(Thread::find(vec![prior], 10).unwrap()),
         };
         let transition = item.transition(&forge).unwrap();

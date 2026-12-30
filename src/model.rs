@@ -138,44 +138,56 @@ pub fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(
 pub const MAX_SAFE: u64 = 9_007_199_254_740_991;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct ActionId(u64);
+pub struct SafeForgejoId(u64);
 
-impl ActionId {
-    pub const fn new(id: u64) -> Option<Self> {
+impl SafeForgejoId {
+    pub const fn new(id: u64) -> Result<Self, InvalidForgejoId> {
         if id > 0 && id <= MAX_SAFE {
-            Some(Self(id))
+            Ok(Self(id))
         } else {
-            None
+            Err(InvalidForgejoId::OutOfRange(id))
         }
     }
 
     pub fn get(self) -> u64 {
         self.0
     }
+}
 
-    pub fn expected() -> String {
-        format!("expected 1..={MAX_SAFE}")
+#[derive(Debug)]
+pub enum InvalidForgejoId {
+    Missing,
+    OutOfRange(u64),
+}
+
+impl std::fmt::Display for InvalidForgejoId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Self::OutOfRange(id) = self {
+            write!(f, "{id} ")?;
+        }
+        write!(f, "(expected 1..={MAX_SAFE})")
     }
 }
 
+impl std::error::Error for InvalidForgejoId {}
+
 pub struct ReplyRef {
-    id: ActionId,
+    id: SafeForgejoId,
     url: Option<String>,
 }
 
 #[derive(Debug)]
 pub struct InvalidReply {
-    id: Option<u64>,
+    id: InvalidForgejoId,
     url: Option<String>,
 }
 
 impl std::fmt::Display for InvalidReply {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.id {
-            None => write!(f, "missing or invalid reply ID"),
-            Some(id) => write!(f, "invalid reply ID {id}"),
-        }?;
-        write!(f, " ({})", ActionId::expected())?;
+        if let InvalidForgejoId::Missing = self.id {
+            write!(f, "missing or ")?;
+        }
+        write!(f, "invalid reply ID {}", self.id)?;
         if let Some(url) = &self.url {
             write!(f, " at {url}")?;
         }
@@ -188,10 +200,13 @@ impl std::error::Error for InvalidReply {}
 impl ReplyRef {
     pub fn new(id: impl Into<Option<u64>>, url: Option<String>) -> Result<Self, InvalidReply> {
         let url = url.filter(|url| !url.trim().is_empty());
-        let id = id.into();
-        match id.and_then(ActionId::new) {
-            Some(id) => Ok(Self { id, url }),
-            None => Err(InvalidReply { id, url }),
+        match id
+            .into()
+            .ok_or(InvalidForgejoId::Missing)
+            .and_then(SafeForgejoId::new)
+        {
+            Ok(id) => Ok(Self { id, url }),
+            Err(id) => Err(InvalidReply { id, url }),
         }
     }
 
@@ -573,8 +588,8 @@ impl Review {
             .map(|(_, n)| n)
             .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
             .and_then(|n| n.parse().ok())
-            .and_then(ActionId::new)
-            .map(ActionId::get)
+            .and_then(|id| SafeForgejoId::new(id).ok())
+            .map(SafeForgejoId::get)
     }
 }
 

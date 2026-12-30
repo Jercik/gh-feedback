@@ -1,8 +1,8 @@
 mod receipt_authors;
 use crate::{
     model::{
-        ActionId, ConfirmedResolver, Inline, Issue, MAX_SAFE, Pull, Reaction, ReplyRef, Review,
-        User, VerifiedAnchor, ViewerState, object_record,
+        ConfirmedResolver, Inline, Issue, MAX_SAFE, Pull, Reaction, ReplyRef, Review,
+        SafeForgejoId, User, VerifiedAnchor, ViewerState, object_record,
     },
     strict_json, tools,
 };
@@ -127,7 +127,7 @@ fn distinct_records_sorted_by_id<T: PartialEq>(
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Anchor {
     review: u64,
-    comment: ActionId,
+    comment: SafeForgejoId,
 }
 
 impl Anchor {
@@ -135,7 +135,7 @@ impl Anchor {
     pub(crate) fn fixture(review: u64, id: u64) -> Self {
         Self {
             review,
-            comment: ActionId::new(id).unwrap(),
+            comment: SafeForgejoId::new(id).unwrap(),
         }
     }
 }
@@ -144,13 +144,8 @@ impl TryFrom<VerifiedAnchor<'_>> for Anchor {
     type Error = anyhow::Error;
     fn try_from(anchor: VerifiedAnchor<'_>) -> Result<Self> {
         let first = anchor.comment();
-        let id = first.id;
-        let comment = ActionId::new(id).ok_or_else(|| {
-            anyhow::anyhow!(
-                "Invalid conversation anchor #{id} ({})",
-                ActionId::expected()
-            )
-        })?;
+        let comment = SafeForgejoId::new(first.id)
+            .map_err(|error| anyhow::anyhow!("Invalid conversation anchor #{error}"))?;
         Ok(Self {
             review: first.pull_request_review_id,
             comment,

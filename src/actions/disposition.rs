@@ -284,7 +284,7 @@ mod tests {
     fn inline_item() -> Item {
         use crate::{
             actions::{Source, Thread},
-            model::{ActionId, Inline, Review},
+            model::{Inline, Review, SafeForgejoId},
         };
         let review: Review = serde_json::from_value(
             serde_json::json!({"id":10,"state":"COMMENT","user":{"id":-2,"login":"forgejo-actions"}}),
@@ -293,7 +293,7 @@ mod tests {
         let record = serde_json::json!({"id":301,"user":{"id":-2,"login":"forgejo-actions"},"body":FINDING_BODY,"path":"src/a.rs","position":3,"pull_request_review_id":10});
         let root = Inline::in_review(record, &review, "maintainer").unwrap();
         Item {
-            id: ActionId::new(301).unwrap(),
+            id: SafeForgejoId::new(301).unwrap(),
             source: Source::Thread(Thread::find(vec![root], 301).unwrap()),
         }
     }
@@ -444,7 +444,7 @@ mod standalone {
         }))
         .unwrap();
         Item {
-            id: crate::model::ActionId::new(401).unwrap(),
+            id: crate::model::SafeForgejoId::new(401).unwrap(),
             source: crate::actions::Source::Comment(Box::new(issue)),
         }
     }
@@ -542,7 +542,7 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
     fn finding_with_sibling(server: &MockServer, sibling: serde_json::Value) -> Item {
         use crate::{
             actions::{Source, Thread},
-            model::{ActionId, Inline, Review},
+            model::{Inline, Review, SafeForgejoId},
         };
         let raw = json!({"id":10,"state":"COMMENT","user":{"id":-2,"login":"forgejo-actions"}});
         let review: Review = serde_json::from_value(raw.clone()).unwrap();
@@ -565,7 +565,7 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
             .map(|record| Inline::in_review(record, &review, "maintainer").unwrap())
             .collect();
         Item {
-            id: ActionId::new(401).unwrap(),
+            id: SafeForgejoId::new(401).unwrap(),
             source: Source::Thread(Thread::find(comments, 401).unwrap()),
         }
     }
@@ -860,7 +860,7 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
             .collect();
 
         let item = Item {
-            id: crate::model::ActionId::new(201).unwrap(),
+            id: crate::model::SafeForgejoId::new(201).unwrap(),
             source: Source::Thread(Thread::find(invalid, 201).unwrap()),
         };
         let error = item

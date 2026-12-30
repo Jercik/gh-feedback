@@ -4,7 +4,7 @@ mod resolution;
 use crate::{
     forge::{Forge, UpdateError},
     markers,
-    model::{self, ActionId, Inline, PriorReply, ReplyRef, Status, User, ViewerState},
+    model::{self, Inline, PriorReply, ReplyRef, SafeForgejoId, Status, User, ViewerState},
     service::{self, Kind},
     success, write_diagnostic,
 };
@@ -61,7 +61,7 @@ enum ReplyChannel<'a> {
     Issue(markers::Subject),
 }
 struct Item {
-    id: ActionId,
+    id: SafeForgejoId,
     source: Source,
 }
 struct StatusTransition<'a> {
@@ -134,12 +134,8 @@ impl Item {
             Source::Thread(thread) => thread.root().id,
             Source::Review(_) | Source::Comment(_) => id,
         };
-        let id = ActionId::new(target).with_context(|| {
-            format!(
-                "Invalid inline action target #{target} ({})",
-                ActionId::expected()
-            )
-        })?;
+        let id = SafeForgejoId::new(target)
+            .map_err(|error| anyhow::anyhow!("Invalid inline action target #{error}"))?;
         Ok(Self { id, source })
     }
     fn inline(&self) -> Option<&Inline> {
