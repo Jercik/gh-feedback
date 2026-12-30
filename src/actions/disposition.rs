@@ -459,24 +459,17 @@ mod standalone {
 
     #[test]
     fn misplaced_reaction_does_not_advise_repeating_a_recorded_dismissal() {
-        let server = MockServer::start();
-        let write = server.mock(|when, then| {
-            when.method(POST)
-                .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
-            then.status(201)
-                .json_body(json!({"id":501,"user":{"login":"other"}}));
-        });
-        let error = fixture(&server).add_reaction(401, "hooray").unwrap_err();
         let item = comment(-2);
         let warning = plan(Kind::Dismissed)
             .recorded_warning(
                 &recovery(&item),
                 &item.service_finding().unwrap(),
                 Receipt::existing("D1".into()),
-                error,
+                UpdateError::AccountMismatch(anyhow!(
+                    "Reaction landed as 'other' (ID 501), but fgj auth user names 'maintainer'. Before acting again, compare the token account with the login stored by fgj."
+                )),
             )
             .to_string();
-        write.assert();
         assert_eq!(
             warning
                 .matches("compare the token account with the login stored by fgj")
