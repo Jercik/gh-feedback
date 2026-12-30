@@ -335,17 +335,8 @@ impl StatusTransition<'_> {
             "while recording the decision",
         )
     }
-    fn complete(&self, outcome: Status) -> Result<(), UpdateError> {
+    fn complete(&self, outcome: Status, previous: Option<Start>) -> Result<(), UpdateError> {
         if let Source::Thread(thread) = &self.item.source {
-            let previous = if outcome == Status::Disagreed {
-                Some(
-                    thread
-                        .start(self.forge.viewer().map_err(UpdateError::Unchanged)?)
-                        .map_err(UpdateError::Unchanged)?,
-                )
-            } else {
-                None
-            };
             complete(self.forge, thread.root(), outcome, previous)?;
         }
         Ok(())
@@ -566,7 +557,7 @@ impl Prepared<'_, '_> {
                         )));
                     }
                 }
-                transition.complete(status).map_err(|error| {
+                transition.complete(status, None).map_err(|error| {
                     settlement_error(error, status, transition.forge, transition.item.id())
                 })
             }
@@ -695,11 +686,13 @@ fn apply(forge: &Forge, verb: Verb, item: Item, message: &str, dry_run: bool) ->
         Verb::Respond(response) => {
             let transition = item.transition(forge)?;
             transition.require_open()?;
-            if response == Response::Disagree
+            let previous = if response == Response::Disagree
                 && let Source::Thread(thread) = &item.source
             {
-                thread.start(forge.viewer()?)?;
-            }
+                Some(thread.start(forge.viewer()?)?)
+            } else {
+                None
+            };
             let (outcome, preview) = response.outcome();
             let noun = response.noun();
             item.preview(&preview, noun, message);
@@ -716,7 +709,7 @@ fn apply(forge: &Forge, verb: Verb, item: Item, message: &str, dry_run: bool) ->
                         reply_reference(&reply)
                     );
                 }
-                if let Err(e) = transition.complete(outcome) {
+                if let Err(e) = transition.complete(outcome, previous) {
                     bail!(
                         "Warning: Reply posted and status set to {}, but the conversation state for this outcome is unconfirmed: {e:#}\nDo not repeat {name}. Run: {}\nCheck the conversation only in a stable snapshot (exit 0). {}\n{}",
                         outcome.as_str(),

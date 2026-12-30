@@ -410,6 +410,20 @@ fn preview_refuses_an_unverifiable_reopen() {
             .contains("not provide enough information to group the comments"),
         "{error:#}"
     );
+    let error = actions::run(
+        &fixture(&server),
+        actions::Verb::Respond(actions::Response::Disagree),
+        401,
+        "Noted",
+        true,
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("not provide enough information to group the comments"),
+        "{error:#}"
+    );
 }
 
 #[test]
