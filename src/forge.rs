@@ -674,19 +674,6 @@ impl<'a> Attempt<'a> {
 }
 
 impl Api {
-    const REQUEST_BUDGET: Duration = Duration::from_secs(15);
-
-    fn builder(method: &str, url: &Url, token: Option<&str>) -> ureq::http::request::Builder {
-        let request = ureq::http::Request::builder()
-            .method(method)
-            .uri(url.as_str())
-            .header("Accept", "application/json");
-        match token {
-            Some(token) => request.header("Authorization", format!("token {token}")),
-            None => request,
-        }
-    }
-
     fn new(host: String) -> Self {
         let agent = ureq::Agent::config_builder()
             .proxy(None)
@@ -750,11 +737,13 @@ impl Api {
         deadline: std::time::Instant,
     ) -> Result<ureq::http::Response<ureq::Body>, SendFailure> {
         let exchange = hop.attempt.current();
-        let request = Self::builder(
-            exchange.method(),
-            &hop.url,
-            hop.same_origin.then_some(token),
-        );
+        let mut request = ureq::http::Request::builder()
+            .method(exchange.method())
+            .uri(hop.url.as_str())
+            .header("Accept", "application/json");
+        if hop.same_origin {
+            request = request.header("Authorization", format!("token {token}"));
+        }
         let timeout = deadline
             .checked_duration_since(std::time::Instant::now())
             .context("Request deadline expired before sending this request.")
@@ -801,7 +790,7 @@ impl Api {
             .token()
             .with_context(initial)
             .map_err(UpdateError::Unchanged)?;
-        let deadline = std::time::Instant::now() + Self::REQUEST_BUDGET;
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let mut count = 0;
         loop {
             let attempt = hop.attempt;
