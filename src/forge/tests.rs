@@ -890,42 +890,8 @@ fn a_contradictory_login_does_not_confirm_a_resolution() {
     );
 }
 
-fn assert_zero_identity_error(review: u64, id: u64, expected: &str) {
-    let server = MockServer::start();
-    get(
-        &server,
-        &format!("repos/owner/repo/pulls/7/reviews/{review}/comments"),
-        json!([{"id":id,"pull_request_review_id":review}]),
-    );
-    let reviews = [Review {
-        id: review,
-        ..Review::default()
-    }];
-    let error = fixture(&server)
-        .published(&reviews, "maintainer")
-        .unwrap_err();
-    assert_eq!(error.to_string(), expected);
-}
-
 #[test]
-fn a_zero_comment_id_cannot_supply_a_snapshot_identity() {
-    assert_zero_identity_error(
-        10,
-        0,
-        "GET repos/owner/repo/pulls/7/reviews/10/comments, record 1: Inline comment ID is zero",
-    );
-}
-
-#[test]
-fn a_zero_review_id_cannot_supply_a_snapshot_identity() {
-    assert_zero_identity_error(
-        0,
-        10,
-        "GET repos/owner/repo/pulls/7/reviews/0/comments, record 1: Enclosing review ID is zero",
-    );
-}
-
-fn assert_bad_inline_record(bad: Value, expected: &str) {
+fn inline_listings_identify_a_positional_comment_author() {
     let server = MockServer::start();
     get(
         &server,
@@ -935,7 +901,7 @@ fn assert_bad_inline_record(bad: Value, expected: &str) {
     get(
         &server,
         "repos/owner/repo/pulls/7/reviews/10/comments",
-        json!([{"id":400,"pull_request_review_id":10},bad]),
+        json!([{ "id":400,"pull_request_review_id":10 },{ "id":401,"user":[null,"vercel"] }]),
     );
     let reviews = [9, 10].map(|id| Review {
         id,
@@ -944,46 +910,9 @@ fn assert_bad_inline_record(bad: Value, expected: &str) {
     let error = fixture(&server)
         .published(&reviews, "maintainer")
         .unwrap_err();
-    assert_eq!(error.to_string(), expected);
-}
-
-#[test]
-fn inline_listings_identify_a_positional_comment_author() {
-    assert_bad_inline_record(
-        json!({"id":401,"user":[null,"vercel"]}),
-        "GET repos/owner/repo/pulls/7/reviews/10/comments, record 2: expected a user object or null",
-    );
-}
-
-#[test]
-fn inline_listings_identify_a_blank_resolver_login() {
-    assert_bad_inline_record(
-        json!({"id":401,"resolver":{"login":"  "}}),
-        "GET repos/owner/repo/pulls/7/reviews/10/comments, record 2: expected a valid resolver login for inline comment #401",
-    );
-}
-
-#[test]
-fn inline_listings_identify_a_newline_in_resolver_login() {
-    assert_bad_inline_record(
-        json!({"id":401,"resolver":{"login":"a\nb"}}),
-        "GET repos/owner/repo/pulls/7/reviews/10/comments, record 2: expected a valid resolver login for inline comment #401",
-    );
-}
-
-#[test]
-fn inline_listings_identify_a_positional_comment_record() {
-    assert_bad_inline_record(
-        json!([401,null,"body","src/a",3,null,null,null,10,null,{"login":"maintainer"}]),
-        "GET repos/owner/repo/pulls/7/reviews/10/comments, record 2: expected a comment object",
-    );
-}
-
-#[test]
-fn inline_listings_identify_a_positional_resolver_record() {
-    assert_bad_inline_record(
-        json!({"id":401,"pull_request_review_id":10,"path":"src/a","position":3,"resolver":[null,"maintainer"]}),
-        "GET repos/owner/repo/pulls/7/reviews/10/comments, record 2: invalid resolver: expected a user object or null",
+    assert_eq!(
+        error.to_string(),
+        "GET repos/owner/repo/pulls/7/reviews/10/comments, record 2: expected a user object or null"
     );
 }
 

@@ -15,6 +15,57 @@ fn inline(raw: Value) -> Inline {
     )
     .unwrap()
 }
+fn assert_inline_error(value: Value, review_id: u64, expected: &str) {
+    let error = Inline::in_review(
+        value,
+        &Review {
+            id: review_id,
+            ..Review::default()
+        },
+        "me",
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), expected);
+}
+
+#[test]
+fn inline_validation_rejects_zero_identity_fields() {
+    assert_inline_error(
+        json!({"id":0,"pull_request_review_id":10}),
+        10,
+        "Inline comment ID is zero",
+    );
+    assert_inline_error(
+        json!({"id":10,"pull_request_review_id":0}),
+        0,
+        "Enclosing review ID is zero",
+    );
+}
+
+#[test]
+fn inline_validation_rejects_malformed_records() {
+    assert_inline_error(
+        json!({"id":401,"resolver":{"login":"  "}}),
+        10,
+        "expected a valid resolver login for inline comment #401",
+    );
+    assert_inline_error(
+        json!({"id":401,"resolver":{"login":"a\nb"}}),
+        10,
+        "expected a valid resolver login for inline comment #401",
+    );
+    assert_inline_error(
+        json!([401,null,"body","src/a",3,null,null,null,10,null,{"login":"maintainer"}]),
+        10,
+        "expected a comment object",
+    );
+    assert_inline_error(
+        json!({"id":401,"pull_request_review_id":10,"path":"src/a","position":3,"resolver":[null,"maintainer"]}),
+        10,
+        "invalid resolver: expected a user object or null",
+    );
+}
+
 #[test]
 fn chains_link_only_the_viewers_replies_and_keep_immediate_targets() -> Result<()> {
     let mut comments = Comments::default();
