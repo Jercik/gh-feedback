@@ -202,7 +202,7 @@ pub(super) fn sibling_requirements() -> String {
 
 pub(super) fn preview() -> String {
     format!(
-        "tries to resolve the inline conversation only if no resolver is reported (including when the server omits the field), the CLI can determine which findings belong to it, {}. Check stderr for skipped resolution",
+        "tries to resolve the inline conversation only if the CLI can group the comments and no resolver is reported (including when the server omits the field). It also requires that {}. Check stderr for skipped resolution",
         sibling_requirements()
     )
 }
