@@ -42,19 +42,34 @@ fn measures_rationales_in_utf16_units_and_rejects_nul() {
     assert!(rationale("a\0b").is_err());
 }
 
-pub(super) fn dismissal_fixture<'a>(
-    server: &httpmock::MockServer,
+pub(super) fn dismissal_fixture<'a, 'server>(
+    server: &'server MockServer,
     finding: &'a Finding,
+    kind: Kind,
     message: &'a str,
-) -> Pending<'a> {
-    Pending {
+    returned_claim_id: &str,
+) -> (Pending<'a>, httpmock::Mock<'server>) {
+    let write = server.mock(|when, then| {
+        when.method(POST)
+            .path(format!("/v1/claims/{}/dispositions", finding.claim_id));
+        then.status(201).json_body(json!({
+            "disposition": {
+                "id": "D1",
+                "claim_id": returned_claim_id,
+                "kind": kind,
+                "rationale": message
+            }
+        }));
+    });
+    let pending = Pending {
         service: service(server),
         finding,
         current: None,
-        kind: Kind::Dismissed,
+        kind,
         message,
         pr: 7,
-    }
+    };
+    (pending, write)
 }
 
 pub(super) fn finding() -> Finding {
@@ -78,11 +93,7 @@ pub(super) fn service(server: &MockServer) -> Service {
 fn a_mismatched_claim_cannot_confirm_the_write() {
     let server = MockServer::start();
     let subject = finding();
-    let pending = dismissal_fixture(&server, &subject, "Why");
-    let write = server.mock(|when,then|{
-        when.method(POST).path(format!("/v1/claims/{}/dispositions",pending.finding.claim_id));
-        then.status(201).json_body(json!({"disposition":{"id":"D1","claim_id":"other","kind":pending.kind,"rationale":pending.message}}));
-    });
+    let (pending, write) = dismissal_fixture(&server, &subject, Kind::Dismissed, "Why", "other");
     let failure = pending
         .record(ReplyRef::new(501, None).unwrap())
         .err()
@@ -102,14 +113,11 @@ fn a_mismatched_claim_cannot_confirm_the_write() {
 fn a_failed_confirmation_read_keeps_the_recorded_receipt() {
     let server = MockServer::start();
     let subject = finding();
-    let pending = dismissal_fixture(&server, &subject, "Why");
-    let write = server.mock(|when,then|{
-        when.method(POST).path(format!("/v1/claims/{}/dispositions",pending.finding.claim_id));
-        then.status(201).json_body(json!({"disposition":{"id":"D1","claim_id":pending.finding.claim_id,"kind":pending.kind,"rationale":pending.message}}));
-    });
+    let (pending, write) =
+        dismissal_fixture(&server, &subject, Kind::Dismissed, "Why", &subject.claim_id);
     let read = server.mock(|when, then| {
         when.method(GET)
-            .path(format!("/v1/reviews/{}/claims", pending.finding.review_id));
+            .path(format!("/v1/reviews/{}/claims", subject.review_id));
         then.status(503);
     });
     let failure = pending

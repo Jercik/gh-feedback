@@ -429,7 +429,7 @@ mod tests {
     #[test]
     fn posts_the_persisted_reply_key_and_detects_a_different_current_decision() {
         let server = MockServer::start();
-        server.mock(|when, then| {
+        let write = server.mock(|when, then| {
             when.method(POST)
                 .path("/v1/claims/C1/dispositions")
                 .header("authorization", "Bearer fixture-capability")
@@ -471,13 +471,17 @@ mod tests {
                 "next_after": null
             }));
         });
-        let failure = dismissal_fixture(&server, &finding(), "Not a defect")
+        let subject = finding();
+        let (pending, _) =
+            dismissal_fixture(&server, &subject, Kind::Dismissed, "Not a defect", "C1");
+        let failure = pending
             .record(ReplyRef::new(501, None).unwrap())
             .err()
             .unwrap();
         let Failure::Recorded { receipt, error } = failure else {
             panic!("expected recorded disposition")
         };
+        write.assert_calls(1);
         replacement.assert_calls(1);
         assert_eq!(receipt.id(), "D1");
         assert_eq!(
@@ -516,7 +520,7 @@ mod tests {
             then.status(500);
         });
         let subject = finding();
-        let pending = dismissal_fixture(&server, &subject, "Why");
+        let (pending, _) = dismissal_fixture(&server, &subject, Kind::Dismissed, "Why", "C1");
         let failure = pending
             .record(reply(501, "Why", "2026-11-10T11:00:00Z").reference)
             .err()
