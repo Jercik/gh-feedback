@@ -26,9 +26,7 @@ impl Thread {
         let replies = comments
             .iter()
             .enumerate()
-            .filter(|(index, c)| {
-                *index != root && c.kind == model::Kind::Reply && ids.get(&c.id) == Some(&root_id)
-            })
+            .filter(|(_, c)| c.kind == model::Kind::Reply && ids.get(&c.id) == Some(&root_id))
             .map(|(index, _)| index)
             .collect();
         Some(Self {
