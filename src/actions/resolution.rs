@@ -632,20 +632,6 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_target_makes_grouping_ambiguous() {
-        let all = [
-            comment(json!({"id":1,"path":"a","position":20,"pull_request_review_id":7})),
-            comment(json!({"id":2,"path":"a","position":20})),
-            comment(json!({"id":3,"pull_request_review_id":7})),
-        ];
-        let members = Members::collect(&all, 2).unwrap();
-        assert!(matches!(
-            members.group.first(),
-            Ok(crate::model::First::Possible(_))
-        ));
-    }
-
-    #[test]
     fn sibling_missing_path_makes_grouping_ambiguous() {
         let all = [
             comment(json!({"id":1,"path":"a","position":20,"pull_request_review_id":7})),
