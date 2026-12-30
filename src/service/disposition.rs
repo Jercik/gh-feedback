@@ -60,12 +60,18 @@ fn disposition_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, 
 pub(super) struct Current {
     #[serde(deserialize_with = "disposition_id")]
     pub id: String,
-    kind: DispositionKind,
-    rationale: String,
+    #[serde(flatten)]
+    pub(super) action: Action,
     pub created_at: String,
 }
 
-impl Current {
+#[derive(Deserialize)]
+pub(super) struct Action {
+    kind: DispositionKind,
+    rationale: String,
+}
+
+impl Action {
     pub(super) fn matches(&self, kind: Kind, message: &str) -> bool {
         self.kind == DispositionKind::Command(kind) && self.rationale == message
     }
@@ -81,8 +87,8 @@ struct Stored {
     #[serde(deserialize_with = "disposition_id")]
     id: String,
     claim_id: String,
-    kind: DispositionKind,
-    rationale: String,
+    #[serde(flatten)]
+    action: Action,
 }
 
 impl Service {
@@ -132,9 +138,7 @@ impl Service {
         )?;
         let stored = response.disposition;
         ensure!(
-            stored.claim_id == claim_id
-                && stored.kind == DispositionKind::Command(kind)
-                && stored.rationale == message,
+            stored.claim_id == claim_id && stored.action.matches(kind, message),
             "Review service returned a different disposition than the one sent; the requested disposition is unconfirmed."
         );
         Ok(stored.id)
@@ -393,9 +397,9 @@ mod tests {
             ..finding()
         };
         let current = api.current(&standalone)?.unwrap();
-        assert!(current.matches(Kind::Reopened, "New evidence"));
-        assert!(!current.matches(Kind::Dismissed, "New evidence"));
-        assert!(!current.matches(Kind::Reopened, "Other"));
+        assert!(current.action.matches(Kind::Reopened, "New evidence"));
+        assert!(!current.action.matches(Kind::Dismissed, "New evidence"));
+        assert!(!current.action.matches(Kind::Reopened, "Other"));
         let wrong_repo = Service::new(
             "forge.test",
             "owner/other",
@@ -478,6 +482,24 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "Could not confirm the recorded disposition as current."
+        );
+    }
+
+    #[test]
+    fn rejects_a_matching_action_stored_for_another_claim() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(POST).path("/v1/claims/C1/dispositions");
+            then.json_body(json!({"disposition": {
+                "id": "D1", "claim_id": "C2", "kind": "dismissed", "rationale": "Why"
+            }}));
+        });
+        let error = service(&server)
+            .record("C1", "key", Kind::Dismissed, "Why")
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Review service returned a different disposition than the one sent; the requested disposition is unconfirmed."
         );
     }
 

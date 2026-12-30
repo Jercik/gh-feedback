@@ -190,7 +190,7 @@ impl<'a> Decision<'a> {
         let current = service.current(finding)?;
 
         if let Some(decision) = &current
-            && decision.matches(kind, message)
+            && decision.action.matches(kind, message)
         {
             return Ok(Self::Recorded(Receipt::Existing {
                 id: decision.id.clone(),
