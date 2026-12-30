@@ -676,10 +676,6 @@ impl<'a> Attempt<'a> {
 impl Api {
     const REQUEST_BUDGET: Duration = Duration::from_secs(15);
 
-    fn endpoint(&self, path: &str) -> Result<Url> {
-        Ok(Url::parse(&self.base)?.join(path)?)
-    }
-
     fn builder(method: &str, url: &Url, token: Option<&str>) -> ureq::http::request::Builder {
         let request = ureq::http::Request::builder()
             .method(method)
@@ -795,8 +791,8 @@ impl Api {
                 path,
                 target: Target::Original,
             },
-            url: self
-                .endpoint(path)
+            url: Url::parse(&self.base)
+                .and_then(|base| base.join(path))
                 .with_context(initial)
                 .map_err(UpdateError::Unchanged)?,
             same_origin: true,
