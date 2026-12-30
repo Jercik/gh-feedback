@@ -278,6 +278,22 @@ impl Item {
         })
     }
 }
+
+fn verify_unchanged_markers(
+    id: u64,
+    prior: &ViewerState,
+    current: Result<ViewerState>,
+    context: &str,
+) -> Result<(), UpdateError> {
+    let current = current.map_err(UpdateError::Unchanged)?;
+    if !prior.same_markers(&current) {
+        return Err(UpdateError::Unchanged(anyhow::anyhow!(
+            "Status reactions on #{id} changed {context}. Review the current status before retrying."
+        )));
+    }
+    Ok(())
+}
+
 impl StatusTransition<'_> {
     fn require_open(&self) -> Result<()> {
         if self.status().done() {
@@ -311,18 +327,13 @@ impl StatusTransition<'_> {
         }
         Ok(())
     }
-    fn verify_unchanged_markers(&self, context: &str) -> Result<(), UpdateError> {
-        let current = self
-            .item
-            .viewer_state(self.forge)
-            .map_err(UpdateError::Unchanged)?;
-        if !self.prior.same_markers(&current) {
-            return Err(UpdateError::Unchanged(anyhow::anyhow!(
-                "Status reactions on #{} changed {context}. Review the current status before retrying.",
-                self.item.id()
-            )));
-        }
-        Ok(())
+    fn verify_decision_markers(&self) -> Result<(), UpdateError> {
+        verify_unchanged_markers(
+            self.item.id(),
+            &self.prior,
+            self.item.viewer_state(self.forge),
+            "while recording the decision",
+        )
     }
     fn complete(&self, outcome: Status) -> Result<(), UpdateError> {
         if let Source::Thread(thread) = &self.item.source {
@@ -500,7 +511,7 @@ impl Prepared<'_, '_> {
                     "The review-service finding on comment #{id} changed. Check the original decision and the current comment in Forgejo before retrying."
                 )));
             }
-            transition.verify_unchanged_markers("while recording the decision")?;
+            transition.verify_decision_markers()?;
         }
         self.apply()
     }
@@ -539,7 +550,7 @@ impl Prepared<'_, '_> {
                 {
                     resolution::confirm_dismissal(transition.forge, original)
                         .map_err(UpdateError::Unchanged)?;
-                    transition.verify_unchanged_markers("while recording the decision")?;
+                    transition.verify_decision_markers()?;
                 }
                 transition.set_reactions(status)?;
                 if status == Status::Dismissed && transition.item.inline().is_some() {

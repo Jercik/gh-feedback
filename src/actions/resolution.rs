@@ -333,15 +333,12 @@ pub(super) fn reopen(
 ) -> Result<bool, UpdateError> {
     let intent = Intent::Start(previous);
     let next = plan(forge, original, intent).map_err(UpdateError::Unchanged)?;
-    let current = forge
-        .action_state(original.id, original.service_finding.as_ref())
-        .map_err(UpdateError::Unchanged)?;
-    if !prior.same_markers(&current) {
-        return Err(UpdateError::Unchanged(anyhow::anyhow!(
-            "Status reactions on #{} changed while checking the conversation. Review the current status before retrying.",
-            original.id
-        )));
-    }
+    super::verify_unchanged_markers(
+        original.id,
+        prior,
+        forge.action_state(original.id, original.service_finding.as_ref()),
+        "while checking the conversation",
+    )?;
     apply(forge, next, intent)
 }
 
