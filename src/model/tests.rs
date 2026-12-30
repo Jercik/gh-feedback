@@ -261,3 +261,32 @@ fn a_draft_review_cannot_supply_a_dismissal() {
         Status::Pending
     );
 }
+
+fn published_anchor(id: u64) -> Option<u64> {
+    let mut review = Review {
+        state: "COMMENT".into(),
+        body: "Feedback".into(),
+        html_url: Some(format!("url#issuecomment-{id}")),
+        ..Review::default()
+    };
+    review.normalize();
+    review.backing_comment_id
+}
+
+#[test]
+fn published_review_accepts_the_maximum_safe_anchor() {
+    assert_eq!(
+        published_anchor(9_007_199_254_740_991),
+        Some(9_007_199_254_740_991)
+    );
+}
+
+#[test]
+fn zero_is_not_a_published_review_anchor() {
+    assert_eq!(published_anchor(0), None);
+}
+
+#[test]
+fn published_review_anchors_stop_at_the_safe_integer_limit() {
+    assert_eq!(published_anchor(9_007_199_254_740_992), None);
+}

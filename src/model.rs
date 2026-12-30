@@ -859,33 +859,3 @@ impl Comments {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-fn published_anchor(id: u64) -> Option<u64> {
-    let mut review = Review {
-        state: "COMMENT".into(),
-        body: "Feedback".into(),
-        html_url: Some(format!("url#issuecomment-{id}")),
-        ..Review::default()
-    };
-    review.normalize();
-    review.backing_comment_id
-}
-
-#[test]
-fn published_reviews_only_use_anchors_the_status_commands_accept() {
-    assert_eq!(
-        published_anchor(9_007_199_254_740_991),
-        Some(9_007_199_254_740_991)
-    );
-}
-
-#[test]
-fn zero_is_not_a_published_review_anchor() {
-    assert_eq!(published_anchor(0), None);
-}
-
-#[test]
-fn published_review_anchors_stop_at_the_safe_integer_limit() {
-    assert_eq!(published_anchor(9_007_199_254_740_992), None);
-}
