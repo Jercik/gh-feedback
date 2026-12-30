@@ -5,7 +5,7 @@ use super::{
 use crate::{
     forge::{Forge, UpdateError},
     model::Status,
-    service::Kind,
+    service::{DisplayDispositionId, Kind},
 };
 pub(super) struct Recovery {
     pub(super) id: u64,
@@ -127,7 +127,7 @@ impl Recovery {
         disposition: Option<&str>,
     ) -> String {
         let identity = match disposition {
-            Some(id) => format!("the current disposition ID is {id:?}"),
+            Some(id) => format!("the current disposition ID is {}", DisplayDispositionId(id)),
             None => "the warning gave a disposition ID and that ID is still current".to_owned(),
         };
         if self.inline && kind == Kind::Reopened {

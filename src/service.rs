@@ -125,6 +125,14 @@ pub enum Kind {
     Reopened,
 }
 
+pub(crate) struct DisplayDispositionId<'a>(pub &'a str);
+
+impl std::fmt::Display for DisplayDispositionId<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}", self.0)
+    }
+}
+
 pub struct Receipt {
     id: String,
     reply: Option<ReplyRef>,
@@ -180,13 +188,13 @@ impl<'a> Decision<'a> {
     pub fn current_decision(&self) -> String {
         match self {
             Self::Recorded(receipt) => format!(
-                "Current disposition {:?} matches the requested action and message.",
-                receipt.id()
+                "Current disposition {} matches the requested action and message.",
+                DisplayDispositionId(receipt.id())
             ),
             Self::Pending(pending) => match &pending.current {
                 Some(other) => format!(
-                    "Current disposition {:?} differs in action or message.",
-                    other.id
+                    "Current disposition {} differs in action or message.",
+                    DisplayDispositionId(&other.id)
                 ),
                 None => "No current disposition.".into(),
             },

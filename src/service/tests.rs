@@ -223,3 +223,11 @@ pub(crate) fn recorded(server: &MockServer, kind: Kind, message: &str) -> Servic
     });
     service(server)
 }
+
+#[test]
+fn quotes_and_escapes_disposition_ids_on_one_line() {
+    assert_eq!(
+        DisplayDispositionId("a\"b\\c\nd").to_string(),
+        r#""a\"b\\c\nd""#
+    );
+}
