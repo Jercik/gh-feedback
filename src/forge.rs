@@ -819,8 +819,7 @@ impl Api {
             .with_context(initial)
             .map_err(UpdateError::Unchanged)?;
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
-        let mut count = 0;
-        loop {
+        for _ in 0..=20 {
             let attempt = hop.attempt;
             let response = self.send(&hop, token, deadline).map_err(|send| {
                 attempt.request_error(
@@ -839,20 +838,18 @@ impl Api {
             })?;
             match hop.receive(response)? {
                 Step::Complete(response) => return Ok(response),
-                Step::Follow(_) if count == 20 => {
-                    return Err(attempt.request_error(
-                        Evidence::Unconfirmed,
-                        anyhow::anyhow!(
-                            "Forgejo {} {}: too many redirects",
-                            attempt.current().method(),
-                            attempt.label()
-                        ),
-                    ));
-                }
                 Step::Follow(next) => hop = next,
             }
-            count += 1;
         }
+        let attempt = hop.attempt;
+        Err(attempt.request_error(
+            Evidence::Unconfirmed,
+            anyhow::anyhow!(
+                "Forgejo {} {}: too many redirects",
+                attempt.current().method(),
+                attempt.label()
+            ),
+        ))
     }
     fn post_as_viewer(&self, path: &str, body: &Value) -> Result<Value, UpdateError> {
         let operation = Request::Post {
