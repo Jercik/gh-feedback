@@ -1,6 +1,6 @@
 use crate::{
     forge::{Anchor, Forge, Resolution, UpdateError},
-    model::{ActionId, Inline, Kind, Status, User, ViewerState},
+    model::{First, Inline, Kind, Status, User, VerifiedAnchor, ViewerState},
     write_diagnostic,
 };
 use anyhow::{Result, bail};
@@ -15,7 +15,14 @@ pub(super) enum Start {
 
 pub(super) const REOPEN_FIRST: &str = "reopen the conversation if you resolved it, then ";
 
+#[derive(PartialEq, Eq, Debug, Clone, Copy)]
+pub(super) struct PriorOwnership(bool);
+
 impl Start {
+    pub(super) fn ownership(self) -> PriorOwnership {
+        PriorOwnership(matches!(self, Self::Reopen(_)))
+    }
+
     pub(super) fn preview(self, reaction: String) -> String {
         match self {
             Self::Reopen(_) => format!("{REOPEN_FIRST}{reaction}"),
@@ -32,7 +39,7 @@ impl Start {
 }
 
 pub(super) fn start_for(all: &[Inline], id: u64, viewer: &str) -> Result<Start> {
-    start_plan(Members::collect(all, id)?, viewer, None)
+    start_plan(Members::collect(all, id)?, viewer, PriorOwnership(false))
 }
 
 impl From<Start> for Plan {
@@ -70,27 +77,28 @@ fn current_finding<'a>(all: &'a [Inline], original: &Inline) -> Result<&'a Inlin
     Ok(target)
 }
 
-fn start_plan(members: Members<'_>, viewer: &str, previous: Option<Start>) -> Result<Start> {
-    match Assessment::read(members)? {
-        Assessment::Verified(conversation)
-            if matches!(previous, Some(Start::Reopen(_)))
-                && conversation.anchor.resolver.is_none() =>
-        {
+fn start_plan(
+    members: Members<'_>,
+    viewer: &str,
+    PriorOwnership(previously_owned): PriorOwnership,
+) -> Result<Start> {
+    match members.group.first()? {
+        First::Verified(anchor) if previously_owned && anchor.comment().resolver.is_none() => {
             bail!(
-                "Reopen failed: Forgejo omitted the resolver for #{} after reporting that you resolved the conversation. Check its current state before retrying.",
-                conversation.anchor.id
+                "Forgejo omitted the resolver for #{} after reporting that you resolved the conversation.",
+                anchor.comment().id
             )
         }
-        Assessment::Verified(conversation) => conversation.start_for(viewer),
-        Assessment::Uncertain(possible)
-            if matches!(previous, Some(Start::Reopen(_)))
+        First::Verified(anchor) => start_for_anchor(anchor, viewer),
+        First::Possible(possible)
+            if previously_owned
                 || possible.iter().any(|comment| {
                     comment.resolved_by().and_then(|u| u.login.as_deref()) == Some(viewer)
                 }) =>
         {
-            bail!("Reopen failed: {}", SkipReason::UnknownGrouping)
+            bail!("{}.", SkipReason::UnknownGrouping)
         }
-        Assessment::Uncertain(_) => Ok(Start::UnknownGrouping),
+        First::Possible(_) => Ok(Start::UnknownGrouping),
     }
 }
 
@@ -118,58 +126,43 @@ impl<'a> Members<'a> {
     }
 }
 
-struct VerifiedConversation<'a> {
-    anchor: &'a Inline,
-    members: Members<'a>,
+#[derive(Debug)]
+pub(super) enum ReopenError<E> {
+    Unverified(anyhow::Error),
+    Other(E),
 }
 
-enum Assessment<'a> {
-    Verified(VerifiedConversation<'a>),
-    Uncertain(Vec<&'a Inline>),
-}
-
-impl<'a> Assessment<'a> {
-    fn read(members: Members<'a>) -> Result<Self> {
-        Ok(match members.group.first()? {
-            crate::model::First::Verified(anchor) => {
-                Self::Verified(VerifiedConversation { anchor, members })
-            }
-            crate::model::First::Possible(possible) => Self::Uncertain(possible),
-        })
+impl<E> From<E> for ReopenError<E> {
+    fn from(error: E) -> Self {
+        Self::Other(error)
     }
 }
-impl<'a> VerifiedConversation<'a> {
-    fn find(members: Members<'a>) -> Result<Option<Self>> {
-        match Assessment::read(members)? {
-            Assessment::Verified(conversation) => Ok(Some(conversation)),
-            Assessment::Uncertain(_) => Ok(None),
+
+type PlanError = ReopenError<anyhow::Error>;
+
+impl PlanError {
+    fn before_write(self) -> ReopenError<UpdateError> {
+        match self {
+            Self::Unverified(error) => ReopenError::Unverified(error),
+            Self::Other(error) => ReopenError::Other(UpdateError::Unchanged(error)),
         }
     }
 
-    fn start_for(&self, viewer: &str) -> Result<Start> {
-        match self.anchor.resolved_by() {
-            None => Ok(Start::React),
-            Some(user) if user.login.as_deref() != Some(viewer) => Ok(Start::Preserved),
-            Some(_) => Ok(Start::Reopen(self.address()?)),
+    fn into_report(self) -> anyhow::Error {
+        match self {
+            Self::Unverified(error) | Self::Other(error) => error,
         }
     }
+}
 
-    fn address(&self) -> Result<Anchor> {
-        Ok(Anchor {
-            review: self.anchor.pull_request_review_id,
-            comment: anchor_comment(self.anchor.id)?,
-        })
+fn start_for_anchor(anchor: VerifiedAnchor<'_>, viewer: &str) -> Result<Start> {
+    match anchor.comment().resolved_by() {
+        None => Ok(Start::React),
+        Some(user) if user.login.as_deref() != Some(viewer) => Ok(Start::Preserved),
+        Some(_) => Ok(Start::Reopen(Anchor::try_from(anchor)?)),
     }
 }
 
-fn anchor_comment(id: u64) -> Result<ActionId> {
-    ActionId::new(id).ok_or_else(|| {
-        anyhow::anyhow!(
-            "Invalid conversation anchor #{id} ({})",
-            ActionId::expected()
-        )
-    })
-}
 #[derive(PartialEq, Eq, Debug, Clone, Copy)]
 pub(super) enum SkipReason {
     Preserved,
@@ -199,7 +192,7 @@ impl std::fmt::Display for SkipReason {
     }
 }
 
-fn sibling_requirements() -> String {
+pub(super) fn sibling_requirements() -> String {
     let ignored = User::IGNORED_LOGIN;
     let statuses = Status::SETTLED.map(Status::as_str).join(", ");
     format!(
@@ -214,54 +207,16 @@ pub(super) fn preview() -> String {
     )
 }
 
-const MISSING_RESOLVER: &str = "A null resolver in the snapshot may mean the server omitted it.";
-
-pub(super) fn response_recovery(outcome: Status, error: &UpdateError) -> String {
-    if matches!(error, UpdateError::Unchanged(_)) {
-        let condition = if outcome.settled() {
-            format!(
-                "Leave the conversation open unless you confirm that {}",
-                sibling_requirements()
-            )
-        } else {
-            "Reopen only if you are still the resolver".to_string()
-        };
-        return format!(
-            "Stop and review the original finding in Forgejo. Do not change the conversation until you verify that the target is still the same finding and the status matches your reply. Before any manual change, follow the README’s recovery steps. Verify grouping, order and who resolved the conversation. {condition}."
-        );
-    }
-    format!(
-        "Verify that the target is still the same finding and the status matches your reply. Stop if either is uncertain. {}",
-        recovery(outcome)
-    )
-}
-pub(super) fn recovery(outcome: Status) -> String {
-    if outcome.settled() {
-        format!(
-            "Resolve the inline conversation only if you can verify in Forgejo that the snapshot includes every comment, including replies, and anchorId identifies the first comment. Stop if grouping or order is uncertain. Verify in Forgejo that the conversation is open. {MISSING_RESOLVER} Resolve only if {}.",
-            sibling_requirements()
-        )
-    } else {
-        "Before reopening, verify in Forgejo which comments belong together and which came first. Stop if you cannot verify either. Reopen the inline conversation only if you are still the resolver.".into()
-    }
-}
-
 #[derive(PartialEq, Eq, Debug, Clone, Copy)]
-enum Intent {
+pub(super) enum Completion {
     Settle,
-    Start(Start),
-    ReopenIfOwned(Option<Start>),
+    ReopenIfOwned(PriorOwnership),
 }
-impl Intent {
-    fn for_status(status: Status, previous: Option<Start>) -> Option<Self> {
-        if status.settled() {
-            Some(Self::Settle)
-        } else if status == Status::Disagreed {
-            Some(Self::ReopenIfOwned(previous))
-        } else {
-            None
-        }
-    }
+
+#[derive(Clone, Copy)]
+enum Intent {
+    Start(PriorOwnership),
+    Complete(Completion),
 }
 
 enum Plan {
@@ -269,33 +224,34 @@ enum Plan {
     Skip(SkipReason),
     Write(Anchor, Resolution),
 }
-pub(super) fn confirm_dismissal(forge: &Forge, original: &Inline) -> Result<()> {
+pub(super) fn verify_inline_finding(forge: &Forge, original: &Inline) -> Result<()> {
     let review = forge.published_actions_review(original.pull_request_review_id)?;
     let comments = forge.inline(std::iter::once(&review), forge.viewer()?)?;
     current_finding(&comments, original)?;
     Ok(())
 }
 
-fn plan(forge: &Forge, original: &Inline, intent: Intent) -> Result<Plan> {
+fn plan(forge: &Forge, original: &Inline, intent: Intent) -> Result<Plan, PlanError> {
     let (_, reviews) = forge.reviews()?;
     let all = forge.published(&reviews, forge.viewer()?)?;
     let target = current_finding(&all, original).map_err(|error| match intent {
-        Intent::Start(_) => anyhow::anyhow!("Reopen failed: {error}"),
-        Intent::Settle | Intent::ReopenIfOwned(_) => error,
+        Intent::Start(..) => {
+            anyhow::anyhow!("Stopped before reopening or changing reactions: {error}")
+        }
+        Intent::Complete(_) => error,
     })?;
     let members = Members::containing(&all, target);
     match intent {
-        Intent::Start(previous) => {
-            start_plan(members, forge.viewer()?, Some(previous)).map(Plan::from)
+        Intent::Start(previous) | Intent::Complete(Completion::ReopenIfOwned(previous)) => {
+            start_plan(members, forge.viewer()?, previous)
+                .map(Plan::from)
+                .map_err(PlanError::Unverified)
         }
-        Intent::ReopenIfOwned(previous) => {
-            start_plan(members, forge.viewer()?, previous).map(Plan::from)
-        }
-        Intent::Settle => settlement_plan(members, |sibling| {
+        Intent::Complete(Completion::Settle) => Ok(settlement_plan(members, |sibling| {
             Ok(forge
                 .action_state(sibling.id, sibling.service_finding.as_ref())?
                 .status)
-        }),
+        })?),
     }
 }
 
@@ -307,54 +263,52 @@ fn settlement_plan(
     if target.user.ignored() {
         return Ok(Plan::Skip(SkipReason::IgnoredAuthor));
     }
-    let Some(conversation) = VerifiedConversation::find(members)? else {
+    let First::Verified(anchor) = members.group.first()? else {
         return Ok(Plan::Skip(SkipReason::UnknownGrouping));
     };
-    if conversation.anchor.resolved_by().is_some() {
+    if anchor.comment().resolved_by().is_some() {
         return Ok(Plan::Keep);
     }
-    for sibling in conversation.members.siblings() {
+    for sibling in members.siblings() {
         if !status(sibling)?.settled() {
             return Ok(Plan::Skip(SkipReason::UnsettledSiblings));
         }
     }
-    Ok(Plan::Write(conversation.address()?, Resolution::Resolve))
+    Ok(Plan::Write(Anchor::try_from(anchor)?, Resolution::Resolve))
 }
 pub(super) fn complete(
     forge: &Forge,
     original: &Inline,
-    outcome: Status,
-    previous: Option<Start>,
+    completion: Completion,
 ) -> Result<(), UpdateError> {
-    let Some(intent) = Intent::for_status(outcome, previous) else {
-        return Ok(());
-    };
-    let next = plan(forge, original, intent).map_err(UpdateError::Unchanged)?;
+    let intent = Intent::Complete(completion);
+    let next = plan(forge, original, intent)
+        .map_err(|error| UpdateError::Unchanged(error.into_report()))?;
     apply(forge, next, intent).map(drop)
 }
 
 pub(super) fn reopen(
     forge: &Forge,
     original: &Inline,
-    previous: Start,
+    previous: PriorOwnership,
     prior: &ViewerState,
-) -> Result<bool, UpdateError> {
+) -> Result<bool, ReopenError<UpdateError>> {
     let intent = Intent::Start(previous);
-    let next = plan(forge, original, intent).map_err(UpdateError::Unchanged)?;
+    let next = plan(forge, original, intent).map_err(PlanError::before_write)?;
     super::verify_unchanged_markers(
         original.id,
         prior,
         forge.action_state(original.id, original.service_finding.as_ref()),
         "while checking the conversation",
     )?;
-    apply(forge, next, intent)
+    apply(forge, next, intent).map_err(ReopenError::Other)
 }
 
 fn apply(forge: &Forge, next: Plan, intent: Intent) -> Result<bool, UpdateError> {
     crate::verbose!("Applying conversation policy...");
     match next {
         Plan::Keep => (),
-        Plan::Skip(reason) if matches!(intent, Intent::Start(_)) => {
+        Plan::Skip(reason) if matches!(intent, Intent::Start(..)) => {
             write_diagnostic(format_args!("Note: reopen skipped - {reason}."))
         }
         Plan::Skip(SkipReason::UnknownGrouping) => write_diagnostic(format_args!(
@@ -374,40 +328,19 @@ fn apply(forge: &Forge, next: Plan, intent: Intent) -> Result<bool, UpdateError>
     Ok(false)
 }
 
-pub(super) fn snapshot(forge: &Forge) -> String {
-    let host = forge.host.replace('\'', "'\\''");
-    format!(
-        "PR_FEEDBACK_FORGEJO_API_HOST='{host}' pr-feedback snapshot --repo {} --pr {}",
-        forge.slug, forge.pr
-    )
-}
-
-pub(super) fn ack_recovery(id: u64, forge: &Forge) -> String {
-    format!(
-        "Warning: Forgejo may already have resolved the conversation for #{id}. Check the resolver and your reactions in a stable snapshot (exit 0) before retrying ack. {MISSING_RESOLVER} Verify the state in Forgejo if uncertain. Run: {}",
-        snapshot(forge)
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{Value, json};
-    #[test]
-    fn snapshot_preserves_a_quoted_host_as_one_shell_word() {
-        let mut forge = crate::forge::fixture_at("https://forge.test/api/v1/".into());
-        forge.host = "example'host.test:8443".into();
-        assert_eq!(
-            snapshot(&forge),
-            r#"PR_FEEDBACK_FORGEJO_API_HOST='example'\''host.test:8443' pr-feedback snapshot --repo owner/repo --pr 7"#
-        );
+    fn verified_address(members: Members<'_>) -> Anchor {
+        let First::Verified(anchor) = members.group.first().unwrap() else {
+            panic!("expected a verified anchor");
+        };
+        Anchor::try_from(anchor).unwrap()
     }
 
     fn reopening(review: u64, id: u64) -> Start {
-        Start::Reopen(Anchor {
-            review,
-            comment: ActionId::new(id).unwrap(),
-        })
+        Start::Reopen(Anchor::fixture(review, id))
     }
 
     fn comment(raw: Value) -> Inline {
@@ -424,15 +357,6 @@ mod tests {
         )
         .unwrap()
     }
-    #[test]
-    fn unverified_grouping_uses_reactions_without_claiming_an_open_conversation() {
-        let target = comment(json!({"id":8}));
-        assert_eq!(
-            start_for(std::slice::from_ref(&target), target.id, "viewer").unwrap(),
-            Start::UnknownGrouping
-        );
-    }
-
     #[test]
     fn submillisecond_timestamps_choose_the_earliest_resolver() {
         let all = [
@@ -477,16 +401,16 @@ mod tests {
             snapshot[0].resolver.as_ref().unwrap().author(),
             "maintainer"
         );
-        assert!(VerifiedConversation::find(Members::collect(&all, all[0].id).unwrap()).is_err());
+        assert!(
+            Members::collect(&all, all[0].id)
+                .unwrap()
+                .group
+                .first()
+                .is_err()
+        );
         assert_eq!(
-            VerifiedConversation::find(Members::collect(&all[1..], all[1].id).unwrap())
-                .unwrap()
-                .unwrap()
-                .address()
-                .unwrap()
-                .comment
-                .get(),
-            3
+            verified_address(Members::collect(&all[1..], all[1].id).unwrap()),
+            Anchor::fixture(7, 3)
         );
     }
     #[test]
@@ -546,18 +470,14 @@ mod tests {
         ));
         assert!(matches!(
             settlement_plan(Members::collect(&all, all[0].id)?, status)?,
-            Plan::Write(
-                Anchor {
-                    comment,review:7},Resolution::Resolve) if comment.get()==1
+            Plan::Write(address,Resolution::Resolve) if address==Anchor::fixture(7,1)
         ));
         assert!(matches!(
             settlement_plan(Members::collect(&all, all[1].id)?, |other| {
                 assert_eq!(other.id, 1);
                 Ok(Status::Agreed)
             })?,
-            Plan::Write(
-                Anchor {
-                    comment,review:7},Resolution::Resolve) if comment.get()==1
+            Plan::Write(address,Resolution::Resolve) if address==Anchor::fixture(7,1)
         ));
         let Plan::Skip(reason @ SkipReason::IgnoredAuthor) =
             settlement_plan(Members::collect(&all, all[2].id)?, status)?
@@ -603,11 +523,11 @@ mod tests {
         ];
         assert_eq!(
             start_for(&all, 9, "viewer").unwrap_err().to_string(),
-            "Reopen failed: Forgejo did not provide enough information to group the comments"
+            "Forgejo did not provide enough information to group the comments."
         );
         assert_eq!(
             start_for(&all, 10, "viewer").unwrap_err().to_string(),
-            "Reopen failed: Forgejo did not provide enough information to group the comments"
+            "Forgejo did not provide enough information to group the comments."
         );
         assert_eq!(
             start_for(&all, 9, "someone").unwrap(),
@@ -632,16 +552,13 @@ mod tests {
     }
 
     #[test]
-    fn sibling_missing_path_makes_grouping_ambiguous() {
+    fn a_sibling_missing_both_path_and_line_makes_grouping_ambiguous() {
         let all = [
             comment(json!({"id":1,"path":"a","position":20,"pull_request_review_id":7})),
             comment(json!({"id":3,"pull_request_review_id":7})),
         ];
         let members = Members::collect(&all, 1).unwrap();
-        assert!(matches!(
-            members.group.first(),
-            Ok(crate::model::First::Possible(_))
-        ));
+        assert!(matches!(members.group.first(), Ok(First::Possible(_))));
     }
 
     #[test]
@@ -658,9 +575,7 @@ mod tests {
             settlement_plan(Members::collect(&all, all[0].id)?, |_| panic!(
                 "replies have no finding status"
             ))?,
-            Plan::Write(
-                Anchor {
-                    comment,review:7},Resolution::Resolve) if comment.get()==2
+            Plan::Write(address,Resolution::Resolve) if address==Anchor::fixture(7,2)
         ));
         let error = current_finding(&all, &all[1]).err().unwrap();
         assert!(
@@ -753,13 +668,7 @@ mod tests {
             when.method(POST);
             then.status(200);
         });
-        let err = complete(
-            &forge,
-            &comment(json!({"id":401})),
-            Status::Acknowledged,
-            None,
-        )
-        .unwrap_err();
+        let err = complete(&forge, &comment(json!({"id":401})), Completion::Settle).unwrap_err();
         write.assert_calls(0);
         err.to_string()
     }
@@ -799,8 +708,7 @@ mod tests {
                 .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
             then.status(404).body("comment not found");
         });
-        let error =
-            complete(&forge, &comment(json!({"id":402})), Status::Agreed, None).unwrap_err();
+        let error = complete(&forge, &comment(json!({"id":402})), Completion::Settle).unwrap_err();
         missing.assert();
         assert_eq!(
             error.to_string(),
@@ -825,13 +733,7 @@ mod tests {
                 json!({"id":10,"pull_request_review_id":8,"resolver":{"login":"maintainer"}}),
             );
         });
-        let error = complete(
-            &forge,
-            &comment(json!({"id":10})),
-            Status::Acknowledged,
-            None,
-        )
-        .unwrap_err();
+        let error = complete(&forge, &comment(json!({"id":10})), Completion::Settle).unwrap_err();
         assert!(error.to_string().contains("another review"), "{error:#}");
         update.assert_calls(0);
     }
@@ -849,24 +751,10 @@ mod tests {
             when.method(DELETE);
             then.status(200);
         });
-        let Err(error) = plan(
+        let error = complete(
             &forge,
             &comment(json!({"id":10})),
-            Intent::ReopenIfOwned(None),
-        ) else {
-            panic!("expected unknown-grouping reopen error");
-        };
-        assert!(
-            error
-                .to_string()
-                .contains("not provide enough information to group the comments"),
-            "{error:#}"
-        );
-        let error = reopen(
-            &forge,
-            &comment(json!({"id":10})),
-            reopening(7, 10),
-            &ViewerState::for_viewer(Vec::new(), "maintainer", false),
+            Completion::ReopenIfOwned(Start::React.ownership()),
         )
         .unwrap_err();
         assert!(
@@ -875,29 +763,25 @@ mod tests {
                 .contains("not provide enough information to group the comments"),
             "{error:#}"
         );
-        delete.assert_calls(0);
-    }
-
-    #[test]
-    fn disagree_rejects_an_omitted_resolver_after_verified_ownership() {
-        use httpmock::prelude::*;
-        let server = MockServer::start();
-        let forge = review(
-            &server,
-            7,
-            json!([{"id":10,"path":"a","position":1,"pull_request_review_id":7}]),
+        use crate::actions::{Item, Prepared, Source, Thread};
+        pending_inline(&server);
+        let prior = comment(
+            json!({"id":10,"path":"a","position":1,"pull_request_review_id":7,"resolver":{"login":"maintainer"}}),
         );
-        let error = plan(
-            &forge,
-            &comment(json!({"id":10,"path":"a","position":1,"pull_request_review_id":7})),
-            Intent::ReopenIfOwned(Some(reopening(7, 10))),
-        )
-        .err()
-        .unwrap();
+        let item = Item {
+            id: crate::model::ActionId::new(10).unwrap(),
+            source: Source::Thread(Thread::find(vec![prior], 10).unwrap()),
+        };
+        let transition = item.transition(&forge).unwrap();
+        let error = Prepared::start(&transition).unwrap().apply().unwrap_err();
         assert!(
-            error.to_string().contains("omitted the resolver for #10"),
+            error
+                .to_string()
+                .contains("not provide enough information to group the comments"),
             "{error:#}"
         );
+        assert!(error.to_string().contains("group the comments. Before retrying start, verify the first comment and who resolved the conversation in Forgejo."), "{error:#}");
+        delete.assert_calls(0);
     }
 
     #[test]
@@ -919,20 +803,10 @@ mod tests {
             start_for(&all, all[0].id, "viewer").unwrap(),
             reopening(7, 1)
         );
-        assert_eq!(
-            VerifiedConversation::find(Members::collect(&all, all[0].id).unwrap())
-                .unwrap()
-                .unwrap()
-                .address()
-                .unwrap()
-                .comment
-                .get(),
-            1
-        );
     }
 
     #[test]
-    fn reopening_uses_the_comment_whose_resolver_was_checked() -> Result<()> {
+    fn reopening_uses_the_comment_whose_resolver_was_checked() {
         use httpmock::prelude::*;
         let server = MockServer::start();
         let forge = review(
@@ -955,12 +829,11 @@ mod tests {
         reopen(
             &forge,
             &comment(json!({"id":8})),
-            reopening(17, 9),
+            reopening(17, 8).ownership(),
             &ViewerState::for_viewer(Vec::new(), "maintainer", false),
         )
-        .map_err(UpdateError::into_report)?;
+        .unwrap();
         reopened.assert();
-        Ok(())
     }
 
     fn pending_inline(server: &httpmock::MockServer) {
@@ -977,9 +850,8 @@ mod tests {
         });
     }
 
-    #[test]
-    fn denied_reopening_before_reactions_preserves_the_rejection() {
-        use crate::actions::{Finish, Item};
+    fn failed_reopening(status: u16, body: &'static str) -> UpdateError {
+        use crate::actions::{Item, Prepared};
         use httpmock::prelude::*;
         let server = MockServer::start();
         let forge = review(
@@ -991,7 +863,7 @@ mod tests {
         let denied = server.mock(|when, then| {
             when.method(DELETE)
                 .path("/api/v1/repos/owner/repo/pulls/7/reviews/7/comments/10/resolution");
-            then.status(403).body("forbidden");
+            then.status(status).body(body);
         });
         let add = server.mock(|when, then| {
             when.method(POST);
@@ -999,11 +871,15 @@ mod tests {
         });
         let item = Item::detect(&forge, 10).unwrap();
         let transition = item.transition(&forge).unwrap();
-        let error = Finish::Start
-            .prepare(&transition)
-            .unwrap()
-            .apply()
-            .unwrap_err();
+        let error = Prepared::start(&transition).unwrap().apply().unwrap_err();
+        denied.assert();
+        add.assert_calls(0);
+        error
+    }
+
+    #[test]
+    fn denied_reopening_before_reactions_preserves_the_rejection() {
+        let error = failed_reopening(403, "forbidden");
         let UpdateError::Unchanged(reason) = error else {
             panic!("expected a rejection: {error:#}")
         };
@@ -1011,8 +887,15 @@ mod tests {
             reason.to_string(),
             "Forgejo did not confirm the conversation update for repos/owner/repo/pulls/7/reviews/7/comments/10/resolution (403): forbidden"
         );
-        denied.assert();
-        add.assert_calls(0);
+    }
+
+    #[test]
+    fn start_explains_when_to_retry_an_unconfirmed_reopening() {
+        let error = failed_reopening(503, "unavailable");
+        let UpdateError::Failed(report) = error else {
+            panic!("expected an uncertain write: {error:#}")
+        };
+        assert!(report.to_string().ends_with("The conversation may already be open. Before retrying start, verify the first comment and who resolved the conversation in Forgejo. Stop if uncertain. If you resolved it but the CLI cannot verify that, restore missing grouping or resolver data, or reopen manually and confirm the conversation is open. Retry only when the conversation is open, someone else resolved it or the CLI can verify you resolved it."), "{report:#}");
     }
 
     #[test]
@@ -1050,14 +933,11 @@ mod tests {
         restore.assert();
         missing.assert();
         let message = format!("{error:#}");
+        assert!(message.contains("404"), "{message}");
         assert!(
-            message.contains("404")
-                && message.contains("Check the resolver and your reactions")
-                && message.contains("for #10.")
-                && message.ends_with("Run: PR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7")
-                && message.contains("stable snapshot")
-                && message.contains("exit 0")
-                && message.contains("before retrying ack") && message.contains("A null resolver in the snapshot may mean the server omitted it."),
+            message.ends_with(
+                "Warning: Forgejo may already have resolved the conversation for #10. Run this command to get a stable snapshot. Continue only on exit 0:\nPR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7\nVerify that the selected snapshot conversation contains exactly the same comments as the Forgejo conversation, including replies, and that its anchorId identifies the first comment. Stop if grouping or order is uncertain. Check the conversation’s resolver.login. A null resolver in the snapshot may mean the server omitted it. Compare the snapshot with the current resolution in Forgejo. Stop if uncertain. If Forgejo shows a resolution that the snapshot omits, retrying can repeat the resolution request. Restore reliable resolver reporting before retrying in that case. Check your reactions on the original finding before retrying ack."
+            ),
             "{message}"
         );
     }

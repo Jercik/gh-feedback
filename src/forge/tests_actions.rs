@@ -171,7 +171,7 @@ fn a_failed_reaction_warns_against_repeating_the_post() {
     .unwrap_err();
     assert!(e.to_string().contains("Warning: Question posted, but status update failed: Forgejo POST repos/owner/repo/issues/comments/401/reactions failed (500)"));
     let message = e.to_string();
-    assert!(message.contains("Do not repeat ask;"));
+    assert!(message.contains("Do not repeat ask. Before changing reactions, verify in Forgejo that the item still represents the finding you replied to. Stop if it changed or you cannot tell."));
     assert!(message.contains(
         "add confused. Remove your other status reactions (eyes, +1, -1, rocket, hooray)."
     ));
@@ -404,26 +404,60 @@ fn preview_refuses_an_unverifiable_reopen() {
         ]"#,
     );
     let error = actions::run(&fixture(&server), actions::Verb::Start, 401, "", true).unwrap_err();
+    let report = error.to_string();
     assert!(
-        error
-            .to_string()
-            .contains("not provide enough information to group the comments"),
-        "{error:#}"
+        report.starts_with("Refused 'start'. This attempt posted no reply and made no changes.")
+            && report
+                .contains("verify the first comment and who resolved the conversation in Forgejo")
+            && report.contains(
+                "Reason: Forgejo did not provide enough information to group the comments."
+            ),
+        "{report}"
     );
+}
+
+#[test]
+fn disagree_preview_rejects_unverifiable_ownership_without_writing() {
+    assert_disagreement_refused(true);
+}
+
+#[test]
+fn disagree_checks_ownership_before_posting_a_reply() {
+    assert_disagreement_refused(false);
+}
+
+fn assert_disagreement_refused(dry_run: bool) {
+    let server = MockServer::start();
+    inline_start(
+        &server,
+        r#"[{"id":401,"position":3,"pull_request_review_id":10,"resolver":{"login":"maintainer"}}]"#,
+    );
+    let post = server.mock(|when, then| {
+        when.method(POST);
+        then.status(204);
+    });
+    let delete = server.mock(|when, then| {
+        when.method(DELETE);
+        then.status(204);
+    });
     let error = actions::run(
         &fixture(&server),
         actions::Verb::Respond(actions::Response::Disagree),
         401,
         "Noted",
-        true,
+        dry_run,
     )
     .unwrap_err();
+    let report = error.to_string();
     assert!(
-        error
-            .to_string()
-            .contains("not provide enough information to group the comments"),
-        "{error:#}"
+        report.contains("Refused 'disagree'. This attempt posted no reply and made no changes.")
+            && report.contains("verify the first comment and who resolved the conversation in Forgejo")
+            && report.contains("Retry only when the conversation is open, someone else resolved it or the CLI can verify you resolved it.")
+            && report.contains("Reason: Forgejo did not provide enough information to group the comments."),
+        "{report}"
     );
+    post.assert_calls(0);
+    delete.assert_calls(0);
 }
 
 #[test]
@@ -448,9 +482,7 @@ fn start_checks_undated_ownership_before_changing_reactions() {
     });
     let error = actions::run(&fixture(&server), actions::Verb::Start, 401, "", false).unwrap_err();
     assert!(
-        error
-            .to_string()
-            .contains("Cannot verify the first comment"),
+        format!("{error:#}").contains("Cannot verify the first comment"),
         "{error:#}"
     );
     post.assert_calls(0);
@@ -817,8 +849,8 @@ fn start_reports_a_confirmed_reopening_when_eyes_are_rejected() {
 #[test]
 fn start_stops_if_the_second_listing_omits_only_the_resolver() {
     start_stops_before_writing(
-        json!({"id":401,"path":"src/a","position":3,"pull_request_review_id":10,"user":{"login":"maintainer"}}),
-        "Forgejo omitted the resolver for #401",
+        json!([{"id":401,"path":"src/a","position":3,"pull_request_review_id":10,"user":{"login":"maintainer"}}]),
+        "Forgejo omitted the resolver for #401 after reporting that you resolved the conversation. Before retrying start, verify the first comment and who resolved the conversation in Forgejo. Stop if uncertain. If you resolved it but the CLI cannot verify that, restore missing grouping or resolver data, or reopen manually and confirm the conversation is open. Retry only when the conversation is open, someone else resolved it or the CLI can verify you resolved it.",
     );
 }
 
@@ -865,7 +897,7 @@ fn start_keeps_a_new_resolvers_resolution_and_adds_eyes() -> Result<()> {
 #[test]
 fn start_stops_when_the_finding_becomes_an_orphan_reply() {
     start_stops_before_writing(
-        json!({"id":401,"path":"src/a","position":3,"pull_request_review_id":10,"user":{"login":"maintainer"},"body":"<!-- gh-feedback:reply-to:999 -->","resolver":{"login":"maintainer"}}),
+        json!([{"id":401,"path":"src/a","position":3,"pull_request_review_id":10,"user":{"login":"maintainer"},"body":"<!-- gh-feedback:reply-to:999 -->","resolver":{"login":"maintainer"}}]),
         "inline comment #401 is now a reply",
     );
 }
@@ -873,8 +905,19 @@ fn start_stops_when_the_finding_becomes_an_orphan_reply() {
 #[test]
 fn start_stops_when_the_second_listing_loses_ownership_evidence() {
     start_stops_before_writing(
-        json!({"id":401,"position":3,"pull_request_review_id":10}),
+        json!([{"id":401,"position":3,"pull_request_review_id":10}]),
         "not provide enough information to group the comments",
+    );
+}
+
+#[test]
+fn start_explains_recovery_when_the_recheck_finds_an_undated_sibling() {
+    start_stops_before_writing(
+        json!([
+            {"id":401,"path":"src/a","position":3,"pull_request_review_id":10,"created_at":"2026-01-02T00:00:00Z","resolver":{"login":"maintainer"}},
+            {"id":402,"path":"src/a","position":3,"pull_request_review_id":10}
+        ]),
+        "missing or invalid created_at on #402. Check that comment in Forgejo before retrying. Before retrying start, verify the first comment and who resolved the conversation in Forgejo.",
     );
 }
 
@@ -884,7 +927,7 @@ fn start_stops_before_writing(after: Value, reason: &str) {
         &server,
         json!([]),
         json!([{"id":401,"path":"src/a","position":3,"pull_request_review_id":10,"user":{"login":"maintainer"},"resolver":{"login":"maintainer"}}]),
-        json!([after]),
+        after,
     );
     let deletes = server.mock(|when, then| {
         when.method(DELETE);
@@ -918,7 +961,7 @@ fn a_missing_target_on_the_reopen_read_stops_start_before_reactions() {
     let error = actions::run(&fixture(&server), actions::Verb::Start, 401, "", false).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "Reopen failed: could not find inline comment #401 while checking its resolution"
+        "Stopped before reopening or changing reactions: could not find inline comment #401 while checking its resolution"
     );
     writes.assert_calls(0);
     deletes.assert_calls(0);
@@ -931,7 +974,7 @@ fn a_missing_target_after_disagreement_reports_the_completed_writes() {
     let error = disagreement_failure(&server);
     assert_eq!(
         error.to_string(),
-        "Warning: Reply posted and status set to disagreed, but the conversation state for this outcome is unconfirmed: could not find inline comment #401 while checking its resolution\nDo not repeat disagree. Run: PR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7\nCheck the conversation only in a stable snapshot (exit 0). Stop and review the original finding in Forgejo. Do not change the conversation until you verify that the target is still the same finding and the status matches your reply. Before any manual change, follow the README’s recovery steps. Verify grouping, order and who resolved the conversation. Reopen only if you are still the resolver.\nReply URL: https://forge.test/reply"
+        "Warning: Reply posted and status set to disagreed, but the conversation state for this outcome is unconfirmed: could not find inline comment #401 while checking its resolution\nDo not repeat disagree. Run: PR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7\nCheck the conversation only in a stable snapshot (exit 0). Stop and review the original finding in Forgejo. Do not change the conversation unless you can confirm that the target is still the same finding, not a reply or a different claim, and that your status matches your posted reply. Verify which comments belong together, then verify the first comment and who resolved the conversation in Forgejo. Stop if uncertain. A null resolver in the snapshot may mean the server omitted it. Reopen only if you are still the resolver.\nReply URL: https://forge.test/reply"
     );
 }
 
@@ -987,12 +1030,27 @@ fn agreement_warns_about_the_posted_reply_when_the_target_becomes_a_reply() {
             && warning.contains("inline comment #401 is now a reply")
             && warning.contains("Do not repeat agree.")
             && warning.contains("Stop and review the original finding")
-            && warning.contains("your status on every other non-vercel finding")
-            && !warning.contains("Resolve the inline conversation"),
+            && warning.ends_with("Stop and review the original finding in Forgejo. Do not change the conversation unless you can confirm that the target is still the same finding, not a reply or a different claim, and that your status matches your posted reply. Verify that the selected snapshot conversation contains exactly the same comments as the Forgejo conversation, including replies, and that its anchorId identifies the first comment. Stop if grouping or order is uncertain. Verify in Forgejo that the conversation is open. A null resolver in the snapshot may mean the server omitted it. Confirm that the target is not from vercel and your status on every other non-vercel finding in that conversation is one of: agreed, acknowledged, dismissed. Leave the conversation open if any check fails or is uncertain.\nReply URL: https://forge.test/reply")
+            && !warning.contains("Resolve only if"),
         "{warning}"
     );
     reply.assert();
     added.assert();
+}
+
+#[test]
+fn disagree_rejects_an_omitted_resolver_after_verified_ownership() {
+    let server = MockServer::start();
+    changing_inline_target(
+        &server,
+        json!([]),
+        json!([{"id":401,"path":"src/a","position":3,"pull_request_review_id":10,"user":{"login":"maintainer"},"resolver":{"login":"maintainer"}}]),
+        json!([{"id":401,"path":"src/a","position":3,"pull_request_review_id":10,"user":{"login":"maintainer"}}]),
+    );
+    let warning = disagreement_failure(&server).to_string();
+    assert!(warning.contains("Forgejo omitted the resolver for #401 after reporting that you resolved the conversation.")
+        && warning.contains("Do not repeat disagree.")
+        && !warning.contains("retrying start"), "{warning}");
 }
 
 #[test]
@@ -1007,7 +1065,9 @@ fn disagreement_never_reopens_a_finding_that_became_a_reply() {
             && warning.contains("Do not repeat disagree.")
             && warning.contains("Stop and review the original finding")
             && warning.contains("Reopen only if you are still the resolver")
-            && !warning.contains("Reopen the inline conversation"),
+            && warning.contains("A null resolver in the snapshot may mean the server omitted it.")
+            && !warning.contains("Leave the conversation open if")
+            && !warning.contains("Resolve only if"),
         "{warning}"
     );
 }
@@ -1379,7 +1439,10 @@ fn a_redirected_read_cannot_supply_an_agreement_receipt() {
 #[test]
 fn ack_stops_all_reaction_writes_after_an_account_mismatch() {
     let server = MockServer::start();
-    issue(&server, Value::Null);
+    issue(
+        &server,
+        json!([{"content":"eyes","user":{"login":"maintainer"}}]),
+    );
     let add = server.mock(|when, then| {
         when.method(POST)
             .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
@@ -1649,7 +1712,7 @@ fn a_queued_agreement_cannot_replace_the_active_status() {
     removed.assert_calls(0);
     let message = result.unwrap_err().to_string();
     assert!(message.contains(
-        "add +1. Remove your other status reactions (eyes, confused, -1, rocket, hooray)."
+        "add +1. Remove your other status reactions (eyes, confused, -1, rocket, hooray).\nReply URL: https://forge.test/reply"
     ));
     assert!(!message.contains("inline conversation"), "{message}");
     assert!(

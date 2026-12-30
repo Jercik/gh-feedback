@@ -1,4 +1,8 @@
-use super::{Finish, Item, dismissed, refusal, reply_reference, report_reply};
+use super::{
+    Item, Prepared, PreparedAction, ReopenOrigin, dismissed,
+    recovery::{OwnershipCheck, Recovery},
+    refusal, reply_reference, report_reply,
+};
 use crate::{
     forge::{Forge, UpdateError},
     model::Status,
@@ -11,7 +15,7 @@ pub(super) struct Plan {
     purpose: &'static str,
     noun: &'static str,
     outcome: &'static str,
-    finish: Finish,
+    kind: Kind,
     missing_finding: fn(u64) -> String,
     check: fn(u64, Status) -> Result<Access>,
 }
@@ -22,16 +26,6 @@ enum Access {
 }
 
 const ACCOUNT_CHECK: &str = "If an earlier response named another account, inspect the reactions before changing any. Compare the token account with the login stored by fgj. Correct the login only if they differ.";
-
-fn verification_requirements(disposition: Option<&str>) -> String {
-    let identity = match disposition {
-        Some(id) => format!("the current disposition ID is {id:?}"),
-        None => "the warning gave a disposition ID and that ID is still current".to_owned(),
-    };
-    format!(
-        "Continue only if the check succeeds, {identity}, and the action and message match. Otherwise, stop and review the finding again."
-    )
-}
 
 fn restore_dismissal(id: u64) -> String {
     format!(
@@ -54,7 +48,7 @@ pub(super) fn plan(kind: Kind) -> Plan {
             purpose: "Reject a review-service finding until it is reopened",
             noun: "dismissal",
             outcome: "dismissed",
-            finish: Finish::Settle(Status::Dismissed),
+            kind,
             missing_finding: |id| {
                 format!("Error: #{id} is not a review-service finding; use 'disagree'.")
             },
@@ -69,7 +63,7 @@ pub(super) fn plan(kind: Kind) -> Plan {
             purpose: "Reconsider a dismissed review-service finding",
             noun: "reopening",
             outcome: "reopened",
-            finish: Finish::Start,
+            kind,
             missing_finding: |id| {
                 format!(
                     "Error: #{id} is not a review-service finding. 'start' can clear your final status and reopen a conversation you resolved. To continue work, use 'start {id}' on the same PR."
@@ -91,34 +85,16 @@ pub(super) fn plan(kind: Kind) -> Plan {
 
 pub fn help(kind: Kind) -> String {
     let plan = plan(kind);
-    format!(
-        "{} ({})",
-        plan.purpose,
-        plan.preview(&plan.finish.preview())
-    )
+    format!("{} ({})", plan.purpose, plan.preview(&plan.kind.preview()))
 }
 
 impl Plan {
-    fn verified_retry(&self, item: &Item) -> String {
-        if matches!(self.finish, Finish::Start) && item.inline().is_some() {
-            format!(
-                "Before retrying an inline reopen, verify the anchor and resolver in Forgejo; continue only after confirming the conversation is open, someone else resolved it, or resolver reporting is restored. After verification, rerun '{}' without --dry-run.",
-                self.name
-            )
-        } else {
-            format!(
-                "After verification, rerun '{}' without --dry-run.",
-                self.name
-            )
-        }
+    fn verified_retry(&self, context: &Recovery) -> String {
+        context.verified_retry(self.name, self.kind)
     }
 
-    fn manual_steps(&self, item: &Item) -> String {
-        format!(
-            "Do not run '{}' again without --dry-run.\n   Finish only the missing steps manually from the intended account: {}",
-            self.name,
-            super::manual_steps(self.finish.status(), item)
-        )
+    fn manual_steps(&self, context: &Recovery) -> String {
+        context.manual_disposition(self.name, self.kind)
     }
 
     fn preview(&self, steps: &str) -> String {
@@ -139,40 +115,40 @@ impl Plan {
         format!("Check {finding} using {}.", self.verification_command(id))
     }
 
-    fn warning(&self, item: &Item, finding: &Finding, failure: Failure) -> anyhow::Error {
+    fn warning(&self, context: &Recovery, finding: &Finding, failure: Failure) -> anyhow::Error {
         match failure {
             Failure::UnverifiedWrite { reply, error } => Self::format_warning(
                 "The reply exists",
                 error,
                 &format!(
                     "The write is unverified and no disposition ID was confirmed. {} Then review the finding again. A matching message alone cannot verify your decision. Do not retry automatically: you could post another reply or override a newer decision.",
-                    self.verify(item.id(), finding)
+                    self.verify(context.id, finding)
                 ),
                 Some(reply),
             ),
             Failure::Recorded { receipt, error } => {
-                self.recorded_warning(item, finding, receipt, UpdateError::Failed(error))
+                self.recorded_warning(context, finding, receipt, UpdateError::Failed(error))
             }
         }
     }
 
     fn recorded_warning(
         &self,
-        item: &Item,
+        context: &Recovery,
         finding: &Finding,
         receipt: Receipt,
         error: UpdateError,
     ) -> anyhow::Error {
         let outcome = self.outcome;
-        let verify = self.verify(item.id(), finding);
-        let conditions = verification_requirements(Some(receipt.id()));
+        let verify = self.verify(context.id, finding);
+        let conditions = context.verification_requirements(self.kind, Some(receipt.id()));
         let instruction = match &error {
             UpdateError::AccountMismatch(_) => format!(
                 "Inspect the reactions.\n1. {verify}\n2. {conditions}\n3. {}",
-                self.manual_steps(item)
+                self.manual_steps(context)
             ),
             UpdateError::Failed(_) | UpdateError::Unchanged(_) => {
-                format!("{verify}\n{conditions}\n{}", self.verified_retry(item))
+                format!("{verify}\n{conditions}\n{}", self.verified_retry(context))
             }
         };
         let (landed, reply) = match receipt {
@@ -218,22 +194,26 @@ pub(super) fn dispose(
     let finding = item
         .confirmed_service_finding(forge)?
         .with_context(|| (plan.missing_finding)(id))?;
+    let recovery = || item.recovery(super::recovery::snapshot(forge));
     let transition = item.transition(forge)?;
     let access = (plan.check)(id, transition.status())?;
 
-    let prepared = plan.finish.prepare(&transition);
     let read = || Decision::check(connect()?, forge.pr, &finding, kind, message);
-    let (prepared, decision) = match prepared {
-        Ok(prepared) => (prepared, read()?),
-        Err(error) if dry_run => {
-            let decision = read().with_context(||format!("Cannot finish the requested action: {error:#}. Cannot read the current decision"))?;
-            return Err(error.context(format!(
-                "{} Cannot finish the requested action",
-                decision.current_decision()
-            )));
-        }
-        Err(error) => return Err(error),
+    let action = match plan.kind {
+        Kind::Dismissed => PreparedAction::Dismiss,
+        Kind::Reopened => match transition.start_plan() {
+            Ok(start) => PreparedAction::Reopen(start, ReopenOrigin::Recorded),
+            Err(error) => {
+                let lookup = dry_run.then(|| read().map(|decision| decision.current_decision()));
+                return Err(OwnershipCheck::Reopen(lookup).refusal(error));
+            }
+        },
     };
+    let prepared = Prepared {
+        transition: &transition,
+        action,
+    };
+    let decision = read()?;
     crate::verbose!("{}", decision.current_decision());
     match &decision {
         Decision::Recorded(_) => {
@@ -243,11 +223,12 @@ pub(super) fn dispose(
                 prepared.preview()
             );
             if dry_run {
+                let context = recovery();
                 crate::verbose!(
                     "If resuming an incomplete decision: {}\n- No unexpected account in a response: {}\n- Unexpected account in a response: {}",
-                    verification_requirements(None),
-                    plan.verified_retry(item),
-                    plan.manual_steps(item)
+                    context.verification_requirements(kind, None),
+                    plan.verified_retry(&context),
+                    plan.manual_steps(&context)
                 );
             }
         }
@@ -275,12 +256,12 @@ pub(super) fn dispose(
             crate::verbose!("Recording {} with the review service...", plan.outcome);
             pending
                 .record(reply)
-                .map_err(|failure| plan.warning(item, &finding, failure))?
+                .map_err(|failure| plan.warning(&recovery(), &finding, failure))?
         }
     };
     crate::verbose!("Finishing the item...");
-    if let Err(error) = prepared.apply_decision(&finding) {
-        return Err(plan.recorded_warning(item, &finding, receipt, error));
+    if let Err(error) = prepared.apply() {
+        return Err(plan.recorded_warning(&recovery(), &finding, receipt, error));
     }
     crate::verbose!("{} {kind:?} #{}.", crate::success(), item.id());
     if let Receipt::Written { reply, .. } = &receipt {
@@ -291,6 +272,14 @@ pub(super) fn dispose(
 
 #[cfg(test)]
 const MANUAL_DISMISSAL: &str = "Do not run 'dismiss' again without --dry-run.\n   Finish only the missing steps manually from the intended account: add hooray. Remove your other status reactions (eyes, confused, +1, -1, rocket).";
+
+#[cfg(test)]
+fn recovery(item: &Item) -> Recovery {
+    item.recovery(
+        "PR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7"
+            .into(),
+    )
+}
 
 #[cfg(test)]
 mod tests {
@@ -316,21 +305,37 @@ mod tests {
     }
 
     #[test]
+    fn inline_agreement_requires_verified_plus_one_before_resolving() {
+        assert_eq!(
+            recovery(&inline_item()).manual_steps(Status::Agreed),
+            "add +1. Remove your other status reactions (eyes, confused, -1, rocket, hooray). Run from the intended account:\nPR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7\nContinue only on exit 0. Check the original finding. Stop unless status is agreed and +1 is the only status reaction in viewerReactions. Verify that the selected snapshot conversation contains exactly the same comments as the Forgejo conversation, including replies, and that its anchorId identifies the first comment. Stop if grouping or order is uncertain. Verify in Forgejo that the conversation is open. A null resolver in the snapshot may mean the server omitted it. Confirm that the target is not from vercel and your status on every other non-vercel finding in that conversation is one of: agreed, acknowledged, dismissed. Resolve only if all checks pass. Otherwise leave the conversation open."
+        );
+    }
+
+    #[test]
+    fn inline_disagreement_requires_verified_minus_one_before_reopening() {
+        assert_eq!(
+            recovery(&inline_item()).manual_steps(Status::Disagreed),
+            "add -1. Remove your other status reactions (eyes, confused, +1, rocket, hooray). Run from the intended account:\nPR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7\nContinue only on exit 0. Check the original finding. Stop unless status is disagreed and -1 is the only status reaction in viewerReactions. Verify which comments belong together, then verify the first comment and who resolved the conversation in Forgejo. Stop if uncertain. A null resolver in the snapshot may mean the server omitted it. Reopen only if you are still the resolver."
+        );
+    }
+
+    #[test]
     fn inline_dismissal_recovery_requires_an_open_conversation_with_a_verified_anchor() {
         assert_eq!(
             plan(Kind::Dismissed)
-                .manual_steps(&inline_item())
+                .manual_steps(&recovery(&inline_item()))
                 .strip_prefix(MANUAL_DISMISSAL)
                 .unwrap(),
-            " Resolve the inline conversation only if you can verify in Forgejo that the snapshot includes every comment, including replies, and anchorId identifies the first comment. Stop if grouping or order is uncertain. Verify in Forgejo that the conversation is open. A null resolver in the snapshot may mean the server omitted it. Resolve only if the target is not from vercel and your status on every other non-vercel finding in that conversation is one of: agreed, acknowledged, dismissed."
+            " Run from the intended account:\nPR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7\nContinue only on exit 0. Check the original finding. Stop unless status is dismissed and hooray is the only status reaction in viewerReactions. Verify that the selected snapshot conversation contains exactly the same comments as the Forgejo conversation, including replies, and that its anchorId identifies the first comment. Stop if grouping or order is uncertain. Verify in Forgejo that the conversation is open. A null resolver in the snapshot may mean the server omitted it. Confirm that the target is not from vercel and your status on every other non-vercel finding in that conversation is one of: agreed, acknowledged, dismissed. Resolve only if all checks pass. Otherwise leave the conversation open.\nFinally, run from the intended account:\nPR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7\nOn exit 0, verify viewerReactions and status on the original finding. Check the conversation’s state and resolver in Forgejo. Stop if the snapshot or result is uncertain."
         );
     }
 
     #[test]
     fn reopening_after_a_login_correction_clears_other_status_reactions() {
         assert_eq!(
-            plan(Kind::Reopened).manual_steps(&inline_item()),
-            "Do not run 'reopen' again without --dry-run.\n   Finish only the missing steps manually from the intended account: reopen the conversation if you resolved it, then add eyes. Remove your other status reactions (confused, +1, -1, rocket, hooray)."
+            plan(Kind::Reopened).manual_steps(&recovery(&inline_item())),
+            "Do not run 'reopen' again without --dry-run.\n   Finish only the missing steps manually from the intended account: Verify which comments belong together, then verify the first comment and who resolved the conversation in Forgejo. Stop if uncertain. A null resolver in the snapshot may mean the server omitted it. Reopen only if you are still the resolver. Then add eyes. Remove your other status reactions (confused, +1, -1, rocket, hooray).\nFinally, run from the intended account:\nPR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7\nOn exit 0, verify viewerReactions and status on the original finding. Check the conversation’s state and resolver in Forgejo. Stop if the snapshot or result is uncertain."
         );
     }
 
@@ -363,7 +368,7 @@ mod tests {
         let item = inline_item();
         let warning = plan(Kind::Reopened)
             .warning(
-                &item,
+                &recovery(&item),
                 &item.service_finding().unwrap(),
                 Failure::Recorded {
                     receipt: Receipt::Existing { id: "D1".into() },
@@ -372,7 +377,10 @@ mod tests {
             )
             .to_string();
         assert!(
-            warning.contains("reopened disposition was already recorded"),
+            warning.contains("reopened disposition was already recorded")
+                && warning.contains(r#"Confirm that the current disposition ID is "D1" and the action and message match."#)
+                && warning.contains("If ownership blocks a matching dry run, follow the ownership checks and repeat the dry run.")
+                && warning.contains("Continue only on exit 0 with the same match."),
             "{warning}"
         );
         assert!(!warning.to_ascii_lowercase().contains("reply"), "{warning}");
@@ -383,7 +391,7 @@ mod tests {
         let item = inline_item();
         let warning = plan(Kind::Reopened)
             .warning(
-                &item,
+                &recovery(&item),
                 &item.service_finding().unwrap(),
                 Failure::UnverifiedWrite {
                     reply: ReplyRef::new(501, Some("https://forge.test/#501".into())).unwrap(),
@@ -413,7 +421,7 @@ mod tests {
         let item = inline_item();
         let warning = plan(Kind::Dismissed)
             .warning(
-                &item,
+                &recovery(&item),
                 &item.service_finding().unwrap(),
                 Failure::Recorded {
                     receipt: Receipt::Written {
@@ -426,7 +434,7 @@ mod tests {
             .to_string();
         assert_eq!(
             warning,
-            "Warning: The reply exists and the review service recorded the dismissed disposition, but a later step failed: confirmation timed out\nCheck claim 01M71ZA6QAKR3HA7G41W0553BP in review 01M71ZA6QAKR3HA7G41W0553BN using 'dismiss 301 --dry-run --verbose' with the original message and any original --repo and --pr options.\nContinue only if the check succeeds, the current disposition ID is \"D1\", and the action and message match. Otherwise, stop and review the finding again.\nAfter verification, rerun 'dismiss' without --dry-run.\nReply ID: 501"
+            "Warning: The reply exists and the review service recorded the dismissed disposition, but a later step failed: confirmation timed out\nCheck claim 01M71ZA6QAKR3HA7G41W0553BP in review 01M71ZA6QAKR3HA7G41W0553BN using 'dismiss 301 --dry-run --verbose' with the original message and any original --repo and --pr options.\nContinue only if the check succeeds, the current disposition ID is \"D1\", and the action and message match. Otherwise, stop and review the finding again.\nRun this command to get a stable snapshot. Continue only on exit 0:\nPR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7\nVerify that the selected snapshot conversation contains exactly the same comments as the Forgejo conversation, including replies, and that its anchorId identifies the first comment. Stop if grouping or order is uncertain. Check the conversation’s resolver.login. A null resolver in the snapshot may mean the server omitted it. Compare the snapshot with the current resolution in Forgejo. Stop if uncertain. If Forgejo shows a resolution that the snapshot omits, retrying can repeat the resolution request. Restore reliable resolver reporting before retrying in that case. After verification, rerun 'dismiss' without --dry-run.\nReply ID: 501"
         );
     }
 }
@@ -453,8 +461,8 @@ mod standalone {
     #[test]
     fn standalone_reopening_after_a_login_correction_needs_no_conversation_step() {
         assert_eq!(
-            plan(Kind::Reopened).manual_steps(&comment(-2)),
-            "Do not run 'reopen' again without --dry-run.\n   Finish only the missing steps manually from the intended account: add eyes. Remove your other status reactions (confused, +1, -1, rocket, hooray)."
+            plan(Kind::Reopened).manual_steps(&recovery(&comment(-2))),
+            "Do not run 'reopen' again without --dry-run.\n   Finish only the missing steps manually from the intended account: add eyes. Remove your other status reactions (confused, +1, -1, rocket, hooray).\nFinally, run from the intended account:\nPR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7\nOn exit 0, verify viewerReactions and status on the original finding. Stop if the snapshot or result is uncertain."
         );
     }
 
@@ -471,7 +479,7 @@ mod standalone {
         let item = comment(-2);
         let warning = plan(Kind::Dismissed)
             .recorded_warning(
-                &item,
+                &recovery(&item),
                 &item.service_finding().unwrap(),
                 Receipt::Existing { id: "D1".into() },
                 error,
@@ -491,7 +499,10 @@ mod standalone {
 1. Check claim 01M71ZA6QAKR3HA7G41W0553BP in review 01M71ZA6QAKR3HA7G41W0553BN using 'dismiss 401 --dry-run --verbose' with the original message and any original --repo and --pr options.
 2. Continue only if the check succeeds, the current disposition ID is "D1", and the action and message match. Otherwise, stop and review the finding again.
 3. Do not run 'dismiss' again without --dry-run.
-   Finish only the missing steps manually from the intended account: add hooray. Remove your other status reactions (eyes, confused, +1, -1, rocket)."#),
+   Finish only the missing steps manually from the intended account: add hooray. Remove your other status reactions (eyes, confused, +1, -1, rocket).
+Finally, run from the intended account:
+PR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7
+On exit 0, verify viewerReactions and status on the original finding. Stop if the snapshot or result is uncertain."#),
             "{warning}"
         );
     }
@@ -712,15 +723,19 @@ mod standalone {
             || panic!("unexpected service access"),
         )
         .unwrap_err();
+        let report = format!("{error:#}");
         assert!(
-            error
-                .to_string()
-                .contains("Invalid conversation anchor #9007199254740992"),
-            "{error:#}"
+            report.starts_with("Refused 'reopen'.")
+                && report.contains("Reason: Invalid conversation anchor #9007199254740992"),
+            "{report}"
         );
         post.assert_calls(0);
         delete.assert_calls(0);
     }
+
+    const REFUSAL: &str = "Refused 'reopen'. This attempt posted no reply and made no changes. ";
+    const HISTORY: &str = "No earlier 'reopen' warning: you need no disposition ID. Follow the ownership checks below before retrying.\nEarlier 'reopen' warning:";
+    const OWNERSHIP: &str = "Ownership checks: If an earlier 'reopen' gave a warning, do not change the conversation, even manually, until the CLI confirms the warning's disposition ID is current and the action and message match. Before retrying, verify the first comment and who resolved the conversation in Forgejo. Stop if uncertain. If you resolved it but the CLI cannot verify that, restore missing grouping or resolver data, or reopen manually and confirm the conversation is open. Retry only when the conversation is open, someone else resolved it or the CLI can verify you resolved it. Reason: Cannot verify the first comment: missing or invalid created_at on #402. Check that comment in Forgejo before retrying";
 
     #[test]
     fn reopening_refuses_an_undated_sibling_before_service_access_or_writes() {
@@ -745,7 +760,9 @@ mod standalone {
         .unwrap_err();
         assert_eq!(
             error.to_string(),
-            "Cannot verify the first comment: missing or invalid created_at on #402. Check that comment in Forgejo before retrying"
+            format!(
+                "{REFUSAL}{HISTORY} Before changing anything, repeat the original 'reopen' with --dry-run --verbose, the same message and any original --repo and --pr options. Stop unless the CLI confirms the warning's disposition ID is current and the action and message match. If ownership blocks a matching dry run, follow the ownership checks below and repeat the dry run. Continue only on exit 0 with the same match. Follow the warning's retry restrictions.\n{OWNERSHIP}"
+            )
         );
         post.assert_calls(0);
         delete.assert_calls(0);
@@ -765,8 +782,32 @@ mod standalone {
         )
         .unwrap_err();
         assert_eq!(
-            format!("{error:#}"),
-            r#"Current disposition "D1" matches the requested action and message. Cannot finish the requested action: Cannot verify the first comment: missing or invalid created_at on #402. Check that comment in Forgejo before retrying"#
+            error.to_string(),
+            format!(
+                "{REFUSAL}Current disposition \"D1\" matches the requested action and message.\n{HISTORY} Stop unless this result confirms the warning's disposition ID is current and the action and message match. If they match, follow the ownership checks below. Then repeat the original command with --dry-run --verbose. Continue only on exit 0 with the same match. Follow the warning's retry restrictions.\n{OWNERSHIP}"
+            )
+        );
+    }
+
+    #[test]
+    fn reopening_preview_reports_a_different_decision_before_ownership_checks() {
+        let server = MockServer::start();
+        let item = undated_finding(&server);
+        let error = dispose(
+            &fixture(&server),
+            &item,
+            Kind::Reopened,
+            "New evidence",
+            true,
+            || Ok(recorded(&server, Kind::Reopened, "Different evidence")),
+        )
+        .unwrap_err();
+        let report = error.to_string();
+        assert!(
+            report.starts_with(&format!(
+                "{REFUSAL}Current disposition \"D1\" differs in action or message.\n{HISTORY} Stop unless this result confirms the warning's disposition ID is current and the action and message match."
+            )) && report.ends_with(OWNERSHIP),
+            "{report}"
         );
     }
 
@@ -784,8 +825,10 @@ mod standalone {
         )
         .unwrap_err();
         assert_eq!(
-            format!("{error:#}"),
-            "Cannot finish the requested action: Cannot verify the first comment: missing or invalid created_at on #402. Check that comment in Forgejo before retrying. Cannot read the current decision: service unavailable"
+            error.to_string(),
+            format!(
+                "{REFUSAL}Cannot read the current decision: service unavailable\n{HISTORY} Stop and review the finding again. Do not change anything until you can verify the decision.\n{OWNERSHIP}"
+            )
         );
     }
 
@@ -976,19 +1019,46 @@ mod standalone {
     }
 
     #[test]
-    fn an_inline_dismissal_skips_resolution_when_status_changes_after_writing_reactions() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+    fn dismissal_skips_resolution_if_the_reaction_disappears() {
+        assert_dismissal_skips_resolution(Vec::new(), "pending");
+    }
+
+    #[test]
+    fn dismissal_skips_resolution_if_the_finding_is_in_progress() {
+        assert_dismissal_skips_resolution(vec!["eyes"], "in-progress");
+    }
+
+    #[test]
+    fn dismissal_skips_resolution_if_the_finding_is_acknowledged() {
+        assert_dismissal_skips_resolution(vec!["rocket"], "acknowledged");
+    }
+
+    #[test]
+    fn dismissal_skips_resolution_if_another_marker_survives() {
+        assert_dismissal_skips_resolution(vec!["hooray", "eyes"], "dismissed");
+    }
+
+    fn assert_dismissal_skips_resolution(markers: Vec<&'static str>, status: &str) {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
         let server = MockServer::start();
-        let reads = AtomicUsize::new(0);
+        let written = Arc::new(AtomicBool::new(false));
+        let observed = Arc::clone(&written);
         server.mock(|when, then| {
             when.method(GET)
                 .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
             then.respond_with(move |_| {
-                let n = reads.fetch_add(1, Ordering::Relaxed);
-                let data = if n < 2 {
+                let data = if !observed.load(Ordering::Acquire) {
                     json!([])
                 } else {
-                    json!([{"user":{"login":"maintainer"},"content":"eyes"}])
+                    json!(
+                        markers
+                            .iter()
+                            .map(|name| json!({"user":{"login":"maintainer"},"content":name}))
+                            .collect::<Vec<_>>()
+                    )
                 };
                 ureq::http::Response::new(data.to_string()).into()
             });
@@ -1017,8 +1087,14 @@ mod standalone {
             when.method(POST)
                 .path("/api/v1/repos/owner/repo/issues/comments/401/reactions")
                 .json_body(json!({"content":"hooray"}));
-            then.status(201)
-                .json_body(json!({"user":{"login":"maintainer"},"content":"hooray"}));
+            then.respond_with(move |_| {
+                written.store(true, Ordering::Release);
+                ureq::http::Response::builder()
+                    .status(201)
+                    .body(json!({"user":{"login":"maintainer"},"content":"hooray"}).to_string())
+                    .unwrap()
+                    .into()
+            });
         });
         let resolution = server.mock(|when, then| {
             when.path_includes("/resolution");
@@ -1034,9 +1110,9 @@ mod standalone {
         )
         .unwrap_err();
         assert!(
-            error
-                .to_string()
-                .contains("instead of settled; skipped resolving its conversation"),
+            error.to_string().contains(
+                &format!("(status: {status}): expected only the dismissal reaction; skipped resolving its conversation")
+            ),
             "{error:#}"
         );
         reaction_write.assert_calls(1);

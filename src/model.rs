@@ -2,7 +2,7 @@ use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{HashMap, HashSet};
 mod conversation;
-pub use conversation::{First, Matches, groups};
+pub use conversation::{First, Matches, VerifiedAnchor, groups};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -506,6 +506,13 @@ impl ViewerState {
         }
         markers(self).eq(markers(other))
     }
+    pub fn has_only_status(&self, status: Status) -> bool {
+        self.status == status
+            && status
+                .reaction()
+                .is_some_and(|reaction| self.replaced(reaction).is_empty())
+    }
+
     pub fn replaced(&self, new: &str) -> std::collections::BTreeSet<&str> {
         self.reactions
             .iter()

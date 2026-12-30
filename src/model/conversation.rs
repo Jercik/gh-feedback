@@ -40,8 +40,16 @@ pub struct Matches<'a> {
     possible: Vec<&'a Inline>,
 }
 
+pub struct VerifiedAnchor<'a>(&'a Inline);
+
+impl<'a> VerifiedAnchor<'a> {
+    pub fn comment(&self) -> &'a Inline {
+        self.0
+    }
+}
+
 pub enum First<'a> {
-    Verified(&'a Inline),
+    Verified(VerifiedAnchor<'a>),
     Possible(Vec<&'a Inline>),
 }
 
@@ -79,7 +87,7 @@ impl<'a> Matches<'a> {
         }
         let first = *self.group.first();
         if self.complete {
-            return Ok(First::Verified(first));
+            return Ok(First::Verified(VerifiedAnchor(first)));
         }
         let order = first.dated_order();
         let candidates = self.possible.iter().copied().filter(|candidate| {
