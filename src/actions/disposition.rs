@@ -695,12 +695,6 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
             when.method(GET).path("/api/v1/repos/owner/repo/pulls/7/reviews/10/comments");
             then.json_body(json!([{"id":401,"user":{"id":-2,"login":"forgejo-actions"},"body":body,"path":"src/a","position":3,"pull_request_review_id":10,"created_at":"2026-01-02T00:00:00Z","resolver":resolver}]));
         });
-        let reactions = server.mock(|when, then| {
-            when.method(POST)
-                .path("/api/v1/repos/owner/repo/issues/comments/401/reactions")
-                .json_body(json!({"content":"hooray"}));
-            then.status(204);
-        });
         let writes = server.mock(|when, then| {
             when.method(POST);
             then.status(500);
@@ -720,7 +714,6 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
                 && warning.contains("current disposition ID is \"D1\""),
             "{warning}"
         );
-        reactions.assert_calls(0);
         writes.assert_calls(0);
         deletes.assert_calls(0);
     }
