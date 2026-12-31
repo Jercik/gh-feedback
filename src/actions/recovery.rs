@@ -239,11 +239,12 @@ fn manual_resolve() -> String {
 }
 
 pub(super) fn snapshot(forge: &Forge) -> String {
-    let host = forge.host.replace('\'', "'\\''");
-    format!(
-        "PR_FEEDBACK_FORGEJO_API_HOST='{host}' pr-feedback snapshot --repo {} --pr {}",
-        forge.slug, forge.pr
-    )
+    snapshot_command(&forge.host, &forge.slug, forge.pr)
+}
+
+fn snapshot_command(host: &str, slug: &str, pr: u64) -> String {
+    let host = host.replace('\'', "'\\''");
+    format!("PR_FEEDBACK_FORGEJO_API_HOST='{host}' pr-feedback snapshot --repo {slug} --pr {pr}")
 }
 
 const RESOLVE_RETRY: &str = "Compare the snapshot with the current resolution in Forgejo. Stop if uncertain. If Forgejo shows a resolution that the snapshot omits, retrying can repeat the resolution request. Restore reliable resolver reporting before retrying in that case.";
@@ -269,10 +270,8 @@ mod tests {
     use super::*;
     #[test]
     fn snapshot_preserves_a_quoted_host_as_one_shell_word() {
-        let mut forge = crate::forge::fixture_at("https://forge.test/api/v1/".into());
-        forge.host = "example'host.test:8443".into();
         assert_eq!(
-            snapshot(&forge),
+            snapshot_command("example'host.test:8443", "owner/repo", 7),
             r#"PR_FEEDBACK_FORGEJO_API_HOST='example'\''host.test:8443' pr-feedback snapshot --repo owner/repo --pr 7"#
         );
     }
