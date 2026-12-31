@@ -35,13 +35,12 @@ impl Status {
     pub fn settled(self) -> bool {
         Self::SETTLED.contains(&self)
     }
-    pub const ACK_REACTION: &str = "rocket";
     const REACTIONS: [(Self, &'static str); 6] = [
         (Self::InProgress, "eyes"),
         (Self::AwaitingReply, "confused"),
         (Self::Agreed, "+1"),
         (Self::Disagreed, "-1"),
-        (Self::Acknowledged, Self::ACK_REACTION),
+        (Self::Acknowledged, "rocket"),
         (Self::Dismissed, "hooray"),
     ];
     pub fn reaction(self) -> Option<&'static str> {

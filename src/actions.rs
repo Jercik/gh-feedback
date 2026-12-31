@@ -290,6 +290,36 @@ fn verify_unchanged_markers(
     Ok(())
 }
 
+struct ReactionChange<'a> {
+    forge: &'a Forge,
+    id: u64,
+    target: &'static str,
+    already_present: bool,
+    replaced: std::collections::BTreeSet<&'a str>,
+}
+
+impl ReactionChange<'_> {
+    fn apply(&self) -> Result<(), UpdateError> {
+        self.forge.add_reaction(self.id, self.target)?;
+        for old in &self.replaced {
+            self.forge
+                .remove_reaction(self.id, old)
+                .map_err(UpdateError::after_write)?;
+        }
+        Ok(())
+    }
+
+    fn restore(&self) -> Result<(), UpdateError> {
+        if !self.already_present {
+            self.forge.remove_reaction(self.id, self.target)?;
+        }
+        for old in &self.replaced {
+            self.forge.add_reaction(self.id, old)?;
+        }
+        Ok(())
+    }
+}
+
 impl StatusTransition<'_> {
     fn require_open(&self) -> Result<()> {
         if self.status().done() {
@@ -301,28 +331,23 @@ impl StatusTransition<'_> {
     fn status(&self) -> Status {
         self.prior.status
     }
-    fn set_reactions(&self, outcome: Status) -> Result<(), UpdateError> {
-        let new = outcome
+    fn reaction_change(&self, outcome: Status) -> Result<ReactionChange<'_>> {
+        let target = outcome
             .reaction()
             .context("No reaction for pending status")?;
-        self.forge.add_reaction(self.item.id(), new)?;
-        for old in self.prior.replaced(new) {
-            self.forge
-                .remove_reaction(self.item.id(), old)
-                .map_err(UpdateError::after_write)?;
-        }
-        Ok(())
+        Ok(ReactionChange {
+            forge: self.forge,
+            id: self.item.id(),
+            target,
+            already_present: self.prior.reactions.iter().any(|r| r == target),
+            replaced: self.prior.replaced(target),
+        })
     }
-    fn restore(&self) -> Result<(), UpdateError> {
-        let added = Status::ACK_REACTION;
-        if !self.prior.reactions.iter().any(|r| r == added) {
-            self.forge.remove_reaction(self.item.id(), added)?;
-        }
-        for old in self.prior.replaced(added) {
-            self.forge.add_reaction(self.item.id(), old)?;
-        }
-        Ok(())
+
+    fn set_reactions(&self, outcome: Status) -> Result<(), UpdateError> {
+        self.reaction_change(outcome)?.apply()
     }
+
     fn verify_target(&self) -> Result<(), UpdateError> {
         if let Some(original) = self.item.inline() {
             resolution::verify_inline_finding(self.forge, original)
@@ -358,7 +383,8 @@ impl StatusTransition<'_> {
         Ok(())
     }
     fn acknowledge(&self) -> Result<()> {
-        let result = self.set_reactions(Status::Acknowledged).and_then(|()| {
+        let change = self.reaction_change(Status::Acknowledged)?;
+        let result = change.apply().and_then(|()| {
             self.complete(Completion::Settle).map_err(|error| {
                 error
                     .with_failure_guidance(|| {
@@ -373,7 +399,7 @@ impl StatusTransition<'_> {
             Ok(()) => Ok(()),
             Err(UpdateError::AccountMismatch(error) | UpdateError::Unchanged(error)) => Err(error),
             Err(UpdateError::Failed(error)) => {
-                if let Err(rollback) = self.restore() {
+                if let Err(rollback) = change.restore() {
                     write_diagnostic(format_args!(
                         "Warning: Could not restore prior reactions after acknowledgement failed: {rollback:#}"
                     ));
