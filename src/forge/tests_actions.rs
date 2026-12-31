@@ -185,32 +185,63 @@ fn a_failed_reaction_warns_against_repeating_the_post() {
 }
 #[test]
 fn ack_restores_only_if_the_update_could_have_changed_reactions() {
-    check_ack_writes(403, 204, 0, 0);
+    let server = MockServer::start();
+    let writes = failed_ack(&server, AckFailure::AddRocket(403));
+    writes.clear_eyes.assert_calls(0);
+    writes.remove_rocket.assert_calls(0);
+    writes.restore_eyes.assert_calls(0);
 }
+
 #[test]
 fn ack_restores_after_an_uncertain_add() {
-    check_ack_writes(500, 204, 0, 1);
+    let server = MockServer::start();
+    let writes = failed_ack(&server, AckFailure::AddRocket(500));
+    writes.clear_eyes.assert_calls(0);
+    writes.remove_rocket.assert();
+    writes.restore_eyes.assert();
 }
+
 #[test]
 fn ack_restores_after_a_rejected_clear() {
-    check_ack_writes(204, 403, 1, 1);
-}
-fn check_ack_writes(add_status: u16, clear_status: u16, clears: usize, restorations: usize) {
     let server = MockServer::start();
+    let writes = failed_ack(&server, AckFailure::ClearEyes(403));
+    writes.clear_eyes.assert();
+    writes.remove_rocket.assert();
+    writes.restore_eyes.assert();
+}
+
+enum AckFailure {
+    AddRocket(u16),
+    ClearEyes(u16),
+}
+
+struct AckWrites<'a> {
+    clear_eyes: httpmock::Mock<'a>,
+    remove_rocket: httpmock::Mock<'a>,
+    restore_eyes: httpmock::Mock<'a>,
+}
+
+fn failed_ack(server: &MockServer, failure: AckFailure) -> AckWrites<'_> {
+    let (add_status, clear_status) = match failure {
+        AckFailure::AddRocket(status) => (status, 204),
+        AckFailure::ClearEyes(status) => (204, status),
+    };
     issue(
-        &server,
+        server,
         json!([{"content":"eyes","user":{"login":"maintainer"}}]),
     );
-    let add = reaction(&server, POST, "rocket", add_status);
-    let clear = reaction(&server, DELETE, "eyes", clear_status);
-    let remove = reaction(&server, DELETE, "rocket", 204);
-    let restore = reaction(&server, POST, "eyes", 204);
-    let error = actions::run(&fixture(&server), actions::Verb::Ack, 401, "", false).unwrap_err();
+    let add = reaction(server, POST, "rocket", add_status);
+    let clear_eyes = reaction(server, DELETE, "eyes", clear_status);
+    let remove_rocket = reaction(server, DELETE, "rocket", 204);
+    let restore_eyes = reaction(server, POST, "eyes", 204);
+    let error = actions::run(&fixture(server), actions::Verb::Ack, 401, "", false).unwrap_err();
     assert!(error.to_string().contains("failed ("), "{error}");
     add.assert();
-    clear.assert_calls(clears);
-    remove.assert_calls(restorations);
-    restore.assert_calls(restorations);
+    AckWrites {
+        clear_eyes,
+        remove_rocket,
+        restore_eyes,
+    }
 }
 
 #[test]
