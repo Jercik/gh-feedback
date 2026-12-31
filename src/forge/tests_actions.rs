@@ -405,7 +405,7 @@ fn an_inline_reply_without_a_finding_still_accepts_replies() -> Result<()> {
     Ok(())
 }
 
-fn inline_start(server: &MockServer, comments: &str) {
+fn stable_inline_target(server: &MockServer, comments: &str) {
     prepare(server, json!([{"id":10,"state":"COMMENT"}]));
     server.mock(|when, then| {
         when.method(GET)
@@ -427,7 +427,7 @@ fn inline_start(server: &MockServer, comments: &str) {
 #[test]
 fn preview_refuses_an_unverifiable_reopen() {
     let server = MockServer::start();
-    inline_start(
+    stable_inline_target(
         &server,
         &json!([
             {"id":401, "position":3, "pull_request_review_id":10,
@@ -460,7 +460,7 @@ fn disagree_checks_ownership_before_posting_a_reply() {
 
 fn assert_disagreement_refused(dry_run: bool) {
     let server = MockServer::start();
-    inline_start(
+    stable_inline_target(
         &server,
         &json!([
             {"id":401, "position":3, "pull_request_review_id":10,
@@ -499,7 +499,7 @@ fn assert_disagreement_refused(dry_run: bool) {
 #[test]
 fn start_checks_undated_ownership_before_changing_reactions() {
     let server = MockServer::start();
-    inline_start(
+    stable_inline_target(
         &server,
         &json!([
             {"id":401, "path":"src/a", "position":3,
@@ -1821,7 +1821,7 @@ fn an_acknowledged_item_that_disappears_cannot_count_as_resolved() {
 #[test]
 fn duplicate_resolvers_stop_start_before_any_reopening() {
     let server = MockServer::start();
-    inline_start(
+    stable_inline_target(
         &server,
         r#"[
             {"id":401, "path":"src/a", "position":3,
