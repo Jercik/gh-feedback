@@ -520,7 +520,7 @@ fn start_checks_undated_ownership_before_changing_reactions() {
     delete.assert_calls(0);
 }
 #[test]
-fn start_follows_an_attached_inline_reply_to_its_finding() -> Result<()> {
+fn start_adds_eyes_to_the_finding_for_an_attached_reply_when_grouping_is_unknown() -> Result<()> {
     let server = MockServer::start();
     prepare(&server, json!([{"id":10,"state":"COMMENT"}]));
     server.mock(|when, then| {
