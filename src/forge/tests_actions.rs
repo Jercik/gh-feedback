@@ -429,10 +429,11 @@ fn preview_refuses_an_unverifiable_reopen() {
     let server = MockServer::start();
     inline_start(
         &server,
-        r#"[
+        &json!([
             {"id":401, "position":3, "pull_request_review_id":10,
              "resolver":{"login": "maintainer"}}
-        ]"#,
+        ])
+        .to_string(),
     );
     let error = actions::run(&fixture(&server), actions::Verb::Start, 401, "", true).unwrap_err();
     let report = error.to_string();
@@ -461,7 +462,11 @@ fn assert_disagreement_refused(dry_run: bool) {
     let server = MockServer::start();
     inline_start(
         &server,
-        r#"[{"id":401,"position":3,"pull_request_review_id":10,"resolver":{"login":"maintainer"}}]"#,
+        &json!([
+            {"id":401, "position":3, "pull_request_review_id":10,
+             "resolver":{"login": "maintainer"}}
+        ])
+        .to_string(),
     );
     let post = server.mock(|when, then| {
         when.method(POST);
@@ -496,12 +501,13 @@ fn start_checks_undated_ownership_before_changing_reactions() {
     let server = MockServer::start();
     inline_start(
         &server,
-        r#"[
+        &json!([
             {"id":401, "path":"src/a", "position":3,
              "pull_request_review_id":10, "created_at":"2026-01-02T00:00:00Z"},
             {"id":402, "path":"src/a", "position":3,
              "pull_request_review_id":10, "resolver":{"login": "maintainer"}}
-        ]"#,
+        ])
+        .to_string(),
     );
     let post = server.mock(|when, then| {
         when.method(POST);
