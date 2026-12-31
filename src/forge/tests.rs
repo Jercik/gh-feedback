@@ -329,20 +329,22 @@ fn every_published_listing_checks_comment_identity_before_resolution() {
     );
 }
 
-#[test]
-fn conflicting_bodies_of_the_same_published_review_are_rejected() {
+fn assert_review_conflict(
+    (first_state, first_body): (&str, &str),
+    (last_state, last_body): (&str, &str),
+) {
     let server = MockServer::start();
     standard(&server);
     reviews(
         &server,
         "1",
-        json!([{"id":11,"state":"COMMENT","body":"Original"}]),
+        json!([{"id":11,"state":first_state,"body":first_body}]),
     );
     reviews(&server, "2", json!([]));
     reviews(
         &server,
         "3",
-        json!([{"id":11,"state":"COMMENT","body":"Edited"}]),
+        json!([{"id":11,"state":last_state,"body":last_body}]),
     );
     let error = fixture(&server).reviews().unwrap_err();
     assert!(
@@ -351,6 +353,16 @@ fn conflicting_bodies_of_the_same_published_review_are_rejected() {
             .contains("conflicting copies of review #11"),
         "{error:#}"
     );
+}
+
+#[test]
+fn conflicting_bodies_of_the_same_published_review_are_rejected() {
+    assert_review_conflict(("COMMENT", "Original"), ("COMMENT", "Edited"));
+}
+
+#[test]
+fn equal_review_text_does_not_hide_a_draft_transition() {
+    assert_review_conflict(("PENDING", "Feedback"), ("COMMENT", "Feedback"));
 }
 
 #[test]
@@ -939,30 +951,6 @@ fn resolution_accepts_a_verified_resolver_distinct_from_the_author() -> Result<(
         .map_err(UpdateError::into_report)?;
     update.assert();
     Ok(())
-}
-
-#[test]
-fn equal_review_text_does_not_hide_a_draft_transition() {
-    let server = MockServer::start();
-    standard(&server);
-    reviews(
-        &server,
-        "1",
-        json!([{"id":11,"state":"PENDING","body":"Feedback"}]),
-    );
-    reviews(&server, "2", json!([]));
-    reviews(
-        &server,
-        "3",
-        json!([{"id":11,"state":"COMMENT","body":"Feedback"}]),
-    );
-    let error = fixture(&server).reviews().unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("conflicting copies of review #11"),
-        "{error:#}"
-    );
 }
 
 #[test]
