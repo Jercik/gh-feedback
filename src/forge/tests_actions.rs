@@ -1,5 +1,6 @@
 use super::*;
 use crate::actions;
+use httpmock::Then;
 use httpmock::prelude::*;
 
 fn prepare(server: &MockServer, reviews: Value) {
@@ -406,6 +407,18 @@ fn an_inline_reply_without_a_finding_still_accepts_replies() -> Result<()> {
 }
 
 fn stable_inline_target(server: &MockServer, comments: &str) {
+    inline_lookup(
+        server,
+        |then| then.body(comments),
+        |then| then.json_body(json!([])),
+    );
+}
+
+fn inline_lookup(
+    server: &MockServer,
+    comments: impl FnOnce(Then) -> Then,
+    reactions: impl FnOnce(Then) -> Then,
+) {
     prepare(server, json!([{"id":10,"state":"COMMENT"}]));
     server.mock(|when, then| {
         when.method(GET)
@@ -415,12 +428,12 @@ fn stable_inline_target(server: &MockServer, comments: &str) {
     server.mock(|when, then| {
         when.method(GET)
             .path("/api/v1/repos/owner/repo/pulls/7/reviews/10/comments");
-        then.body(comments);
+        comments(then);
     });
     server.mock(|when, then| {
         when.method(GET)
             .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
-        then.json_body(json!([]));
+        reactions(then);
     });
 }
 
@@ -744,58 +757,39 @@ fn disappearing_inline_target(server: &MockServer, reactions: Value) {
 }
 
 fn changing_inline_target(server: &MockServer, reactions: Value, before: Value, after: Value) {
-    changing_inline_comments(server, before, after);
-    server.mock(|when, then| {
-        when.method(GET)
-            .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
-        then.json_body(reactions);
+    inline_lookup(server, successive_json(before, after), |then| {
+        then.json_body(reactions)
     });
 }
 
-fn changing_inline_comments(server: &MockServer, before: Value, after: Value) {
+fn successive_json(before: Value, after: Value) -> impl FnOnce(Then) -> Then {
     use std::sync::atomic::{AtomicBool, Ordering};
-    prepare(server, json!([{"id":10,"state":"COMMENT"}]));
-    server.mock(|when, then| {
-        when.method(GET)
-            .path("/api/v1/repos/owner/repo/issues/comments/401");
-        then.status(204);
-    });
-    let first = AtomicBool::new(true);
-    server.mock(|when, then| {
-        when.method(GET)
-            .path("/api/v1/repos/owner/repo/pulls/7/reviews/10/comments");
+    move |then| {
+        let first = AtomicBool::new(true);
         then.respond_with(move |_| {
-            let comments = if first.swap(false, Ordering::Relaxed) {
+            let body = if first.swap(false, Ordering::Relaxed) {
                 &before
             } else {
                 &after
             };
-            ureq::http::Response::new(comments.to_string()).into()
-        });
-    });
+            ureq::http::Response::new(body.to_string()).into()
+        })
+    }
 }
 
 #[test]
 fn start_stops_if_a_concurrent_acknowledgment_changed_the_markers() {
-    use std::sync::atomic::{AtomicBool, Ordering};
     let server = MockServer::start();
-    let first = AtomicBool::new(true);
-    server.mock(|when, then| {
-        when.method(GET)
-            .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
-        then.respond_with(move |_| {
-            let data = if first.swap(false, Ordering::Relaxed) {
-                json!([])
-            } else {
-                json!([{"content":"rocket","user":{"login":"maintainer"}}])
-            };
-            ureq::http::Response::new(data.to_string()).into()
-        });
-    });
-    changing_inline_comments(
+    inline_lookup(
         &server,
-        json!([{"id":401,"path":"src/a","position":3,"pull_request_review_id":10}]),
-        json!([{"id":401,"path":"src/a","position":3,"pull_request_review_id":10,"resolver":{"login":"maintainer"}}]),
+        successive_json(
+            json!([{"id":401,"path":"src/a","position":3,"pull_request_review_id":10}]),
+            json!([{"id":401,"path":"src/a","position":3,"pull_request_review_id":10,"resolver":{"login":"maintainer"}}]),
+        ),
+        successive_json(
+            json!([]),
+            json!([{"content":"rocket","user":{"login":"maintainer"}}]),
+        ),
     );
     let deletes = server.mock(|when, then| {
         when.method(DELETE);
