@@ -878,6 +878,28 @@ fn start_reports_a_confirmed_reopening_when_eyes_are_rejected() {
 }
 
 #[test]
+fn start_does_not_report_reopening_an_open_conversation_when_eyes_are_rejected() {
+    let server = MockServer::start();
+    let comments =
+        json!([{"id":401,"path":"src/a","position":3,"pull_request_review_id":10,"resolver":null}]);
+    inline_lookup(
+        &server,
+        |then| then.json_body(comments),
+        |then| then.json_body(json!([])),
+    );
+    let eyes = reaction(&server, POST, "eyes", 403);
+    let error = actions::run(&fixture(&server), actions::Verb::Start, 401, "", false).unwrap_err();
+    let report = format!("{error:#}");
+    assert!(report.contains("403"), "{report}");
+    assert!(!report.contains("Reopened the conversation"), "{report}");
+    assert!(
+        !report.contains("Check your reactions in Forgejo before retrying."),
+        "{report}"
+    );
+    eyes.assert();
+}
+
+#[test]
 fn start_stops_if_the_second_listing_omits_only_the_resolver() {
     start_stops_before_writing(
         json!([{"id":401,"path":"src/a","position":3,"pull_request_review_id":10,"user":{"login":"maintainer"}}]),

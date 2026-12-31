@@ -433,25 +433,23 @@ impl StatusTransition<'_> {
         }
         Ok(())
     }
-    fn reopen(&self, action: Start, origin: ReopenOrigin) -> Result<Option<u64>, UpdateError> {
-        let reopened_id = if let Some(original) = self.item.inline() {
-            let reopened =
-                resolution::reopen(self.forge, original, action.ownership(), &self.prior)
-                    .map_err(|error| origin.reopen_error(error))?;
-            reopened.then_some(original.id)
-        } else {
-            if let ReopenOrigin::Recorded = origin {
-                self.verify_target()?;
-            }
-            None
-        };
-        Ok(reopened_id)
+    fn reopen(&self, action: Start, origin: ReopenOrigin) -> Result<bool, UpdateError> {
+        if let Some(original) = self.item.inline() {
+            return resolution::reopen(self.forge, original, action.ownership(), &self.prior)
+                .map_err(|error| origin.reopen_error(error));
+        }
+        if let ReopenOrigin::Recorded = origin {
+            self.verify_target()?;
+        }
+        Ok(false)
     }
-    fn mark_in_progress(&self, reopened_id: Option<u64>) -> Result<(), UpdateError> {
+
+    fn mark_in_progress(&self, reopened: bool) -> Result<(), UpdateError> {
         self.set_reactions(Status::InProgress).map_err(|error| {
-            let Some(id) = reopened_id else {
+            if !reopened {
                 return error;
-            };
+            }
+            let id = self.item.id();
             error.after_write().map_report(|report| anyhow::anyhow!(
                 "Reopened the conversation for #{id}, but the reaction update did not complete: {report:#}\nCheck your reactions in Forgejo before retrying."
             ))
@@ -578,13 +576,13 @@ impl<'a, 'b> Prepared<'a, 'b> {
     }
 
     fn apply(self) -> Result<(), UpdateError> {
-        let mut reopened_id = None;
+        let mut reopened = false;
         for step in self.steps {
             match step {
                 Step::Reopen((action, origin)) => {
-                    reopened_id = self.transition.reopen(action, origin)?
+                    reopened = self.transition.reopen(action, origin)?
                 }
-                Step::MarkInProgress => self.transition.mark_in_progress(reopened_id)?,
+                Step::MarkInProgress => self.transition.mark_in_progress(reopened)?,
                 Step::MarkDismissed => self.transition.dismiss()?,
                 Step::Resolve => self
                     .transition
