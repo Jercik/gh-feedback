@@ -1561,7 +1561,7 @@ fn unexpected_author(receipt: impl AsRef<[u8]>) {
 }
 
 #[test]
-fn duplicate_id_field_cannot_hide_a_reaction_author() {
+fn ack_skips_rollback_when_an_invalid_receipt_names_another_account() {
     let receipt = r#"{"user":{"login":"other"},"id":501,"id":501}"#;
     let server = MockServer::start();
     issue(&server, Value::Null);
