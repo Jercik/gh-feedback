@@ -657,41 +657,42 @@ impl<'a> Attempt<'a> {
         id: Option<u64>,
     ) -> UpdateError {
         let path = self.path;
-        let (observation, evidence) = match confirmation {
-            Confirmation::Rejected(status) => (
-                format!(
+        let advice = match self.original {
+            Request::Post { .. } if matches!(confirmation, Confirmation::Confirmed) => {
+                "Do not repeat the POST. "
+            }
+            Request::Delete { .. } => "Inspect the resulting reactions. ",
+            Request::Post { .. } | Request::Get | Request::Resolution { .. } => "",
+        };
+        let mismatch = |observation: String| {
+            anyhow::anyhow!(
+                "{observation}, but fgj auth user names '{viewer}'. {advice}Before acting again, compare the token account with the login stored by fgj. Correct the login only if they differ."
+            )
+        };
+        UpdateError::AccountMismatch(match confirmation {
+            Confirmation::Rejected(status) => {
+                let error = mismatch(format!(
                     "Forgejo {} {} returned {status} naming '{login}'",
                     self.current().method(),
                     self.label()
-                ),
-                Some(Evidence::Response(status)),
-            ),
-            Confirmation::Unconfirmed(message) => (
-                format!("{message} It names '{login}'"),
-                Some(Evidence::Unconfirmed),
-            ),
+                ));
+                self.request_error(Evidence::Response(status), error)
+                    .into_report()
+            }
+            Confirmation::Unconfirmed(message) => {
+                let error = mismatch(format!("{message} It names '{login}'"));
+                self.request_error(Evidence::Unconfirmed, error)
+                    .into_report()
+            }
             Confirmation::Confirmed if matches!(self.original, Request::Delete { .. }) => {
-                (format!("Forgejo DELETE {path} names '{login}'"), None)
+                mismatch(format!("Forgejo DELETE {path} names '{login}'"))
             }
             Confirmation::Confirmed => {
                 let suffix = id.map_or_else(String::new, |id| format!(" (ID {id})"));
-                (
-                    format!("Error: Forgejo POST {path} landed as '{login}'{suffix}"),
-                    None,
-                )
+                mismatch(format!(
+                    "Error: Forgejo POST {path} landed as '{login}'{suffix}"
+                ))
             }
-        };
-        let advice = match self.original {
-            Request::Post { .. } if evidence.is_none() => "Do not repeat the POST. ",
-            Request::Delete { .. } => "Inspect the resulting reactions. ",
-            _ => "",
-        };
-        let error = anyhow::anyhow!(
-            "{observation}, but fgj auth user names '{viewer}'. {advice}Before acting again, compare the token account with the login stored by fgj. Correct the login only if they differ."
-        );
-        UpdateError::AccountMismatch(match evidence {
-            Some(evidence) => self.request_error(evidence, error).into_report(),
-            None => error,
         })
     }
 }
