@@ -276,6 +276,13 @@ fn recovery(item: &Item) -> Recovery {
 }
 
 #[cfg(test)]
+macro_rules! reopening_reactions {
+    () => {
+        "add eyes. Remove your other status reactions (confused, +1, -1, rocket, hooray)."
+    };
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::actions::{Completion, Start};
@@ -341,7 +348,16 @@ mod tests {
     fn reopening_after_a_login_correction_clears_other_status_reactions() {
         assert_eq!(
             plan(Kind::Reopened).manual_steps(&recovery(&inline_item())),
-            "Do not run 'reopen' again without --dry-run.\n   Finish only the missing steps manually from the intended account: Verify which comments belong together, then verify the first comment and who resolved the conversation in Forgejo. Stop if uncertain. A null resolver in the snapshot may mean the server omitted it. Reopen only if you are still the resolver. Then add eyes. Remove your other status reactions (confused, +1, -1, rocket, hooray).\nFinally, run from the intended account:\nPR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7\nOn exit 0, verify viewerReactions and status on the original finding. Check the conversation’s state and resolver in Forgejo. Stop if the snapshot or result is uncertain."
+            concat!(
+                "Do not run 'reopen' again without --dry-run.\n",
+                "   Finish only the missing steps manually from the intended account: ",
+                "Verify which comments belong together, then verify the first comment and who resolved the conversation in Forgejo. ",
+                "Stop if uncertain. A null resolver in the snapshot may mean the server omitted it. Reopen only if you are still the resolver. Then ",
+                reopening_reactions!(),
+                "\nFinally, run from the intended account:",
+                "\nPR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7",
+                "\nOn exit 0, verify viewerReactions and status on the original finding. Check the conversation’s state and resolver in Forgejo. Stop if the snapshot or result is uncertain.",
+            )
         );
     }
 
@@ -465,7 +481,14 @@ mod standalone {
     fn standalone_reopening_after_a_login_correction_needs_no_conversation_step() {
         assert_eq!(
             plan(Kind::Reopened).manual_steps(&recovery(&comment(-2))),
-            "Do not run 'reopen' again without --dry-run.\n   Finish only the missing steps manually from the intended account: add eyes. Remove your other status reactions (confused, +1, -1, rocket, hooray).\nFinally, run from the intended account:\nPR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7\nOn exit 0, verify viewerReactions and status on the original finding. Stop if the snapshot or result is uncertain."
+            concat!(
+                "Do not run 'reopen' again without --dry-run.\n",
+                "   Finish only the missing steps manually from the intended account: ",
+                reopening_reactions!(),
+                "\nFinally, run from the intended account:",
+                "\nPR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7",
+                "\nOn exit 0, verify viewerReactions and status on the original finding. Stop if the snapshot or result is uncertain.",
+            )
         );
     }
 
