@@ -20,7 +20,7 @@ brew trust --formula j4k-oss/tools/pr-feedback
 brew install j4k-oss/tools/pr-feedback
 ```
 
-To build from source, install Rust and run `cargo install --locked --path .` in the checkout.
+To build from source, install Rust 1.90.0 or later and run `cargo install --locked --path .` in the checkout.
 
 ### npm and pnpm
 
