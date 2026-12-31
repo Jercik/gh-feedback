@@ -5,7 +5,7 @@ use crate::{
 use anyhow::Result;
 use std::collections::HashSet;
 
-pub(crate) fn conversations(comments: Vec<Inline>) -> Vec<Conversation> {
+fn conversations(comments: Vec<Inline>) -> Vec<Conversation> {
     let mut result: Vec<_> = crate::model::groups(comments)
         .map(|group| {
             let anchor = group.first();
@@ -34,6 +34,13 @@ pub(crate) fn conversations(comments: Vec<Inline>) -> Vec<Conversation> {
     });
     result
 }
+
+#[cfg(test)]
+pub(crate) fn single_conversation(comments: &[Inline]) -> Conversation {
+    let [conversation]: [Conversation; 1] = conversations(comments.to_vec()).try_into().unwrap();
+    conversation
+}
+
 pub fn sweep(forge: &Forge, viewer: &str) -> Result<(Comments, Vec<String>)> {
     let mut diagnostics = Vec::new();
     let (total_count, records) = forge.reviews()?;

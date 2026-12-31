@@ -375,7 +375,7 @@ mod tests {
             start_for(&all, all[0].id, "later").unwrap(),
             Start::Preserved
         );
-        assert_eq!(crate::snapshot::conversations(all.to_vec())[0].anchor_id, 9);
+        assert_eq!(crate::snapshot::single_conversation(&all).anchor_id, 9);
     }
     #[test]
     fn native_resolution_uses_the_earliest_dated_anchor_then_lowest_id() {
@@ -396,11 +396,8 @@ mod tests {
                 json!({"id":2,"path":"a","position":2,"pull_request_review_id":7,"created_at":"2026-01-02T00:00:00Z","resolver":{"login":"later"}}),
             ),
         ];
-        let snapshot = crate::snapshot::conversations(all.to_vec());
-        assert_eq!(
-            snapshot[0].resolver.as_ref().unwrap().author(),
-            "maintainer"
-        );
+        let snapshot = crate::snapshot::single_conversation(&all);
+        assert_eq!(snapshot.resolver.as_ref().unwrap().author(), "maintainer");
         assert!(
             Members::collect(&all, all[0].id)
                 .unwrap()
