@@ -262,8 +262,9 @@ If `start` fails to reopen a conversation, it stops before changing reactions.
 Follow the [ownership checks](#checking-who-resolved-a-conversation).
 
 If `ack` fails after a reaction might have changed, it tries to restore your
-previous reactions. It skips restoration if the first write was never sent or
-the write itself returned a 4xx response.
+previous reactions. It skips restoration if the first reaction write was never
+sent or if Forgejo returned a 4xx response to that first write. A 4xx response
+to a later reaction removal still triggers a restoration attempt.
 
 If Forgejo names an unexpected account, `ack` skips restoration or stops
 restoring if it has started. Inspect which reactions landed. Compare the token
