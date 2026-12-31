@@ -928,7 +928,7 @@ fn inline_listings_identify_a_positional_comment_author() {
 }
 
 #[test]
-fn a_valid_author_cannot_confirm_resolution_with_a_blank_resolver_login() {
+fn resolving_rejects_a_blank_resolver_login_without_falling_back_to_the_author() {
     let error = Resolution::Resolve.verify(
         TARGET,
         br#"{"id":7,"pull_request_review_id":8,"resolver":{"login":""},"user":{"login":"author"}}"#,
