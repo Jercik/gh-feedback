@@ -624,17 +624,20 @@ impl Response {
         }
     }
     pub fn outcome(self) -> (Status, String) {
-        let (status, effect) = match self {
-            Self::Agree => (Status::Agreed, resolution::preview()),
-            Self::Disagree => (
+        let with_effect =
+            |status, effect: &str| (status, format!("{}; {effect}", reaction_preview(status)));
+        let (status, preview) = match self {
+            Self::Agree => {
+                let status = Status::Agreed;
+                (status, settlement_preview(status))
+            }
+            Self::Disagree => with_effect(
                 Status::Disagreed,
-                "leaves its inline conversation, if any, for the reviewer to settle, reopening it only if you resolved it".into(),
+                "leaves its inline conversation, if any, for the reviewer to settle, reopening it only if you resolved it",
             ),
-            Self::Ask => (Status::AwaitingReply, "conversation resolution unchanged".into()),
+            Self::Ask => with_effect(Status::AwaitingReply, "conversation resolution unchanged"),
         };
-        let step = reaction_preview(status);
-        let actions = format!("reply, {step}; {effect}");
-        (status, actions)
+        (status, format!("reply, {preview}"))
     }
 }
 
