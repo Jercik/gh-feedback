@@ -287,7 +287,7 @@ mod tests {
     use super::*;
     use crate::actions::{Completion, Start};
     use crate::model::ReplyRef;
-    use crate::service::FINDING_BODY;
+    use crate::service::{CLAIM_ID, REVIEW_ID, finding_body};
 
     fn inline_item() -> Item {
         use crate::{
@@ -298,7 +298,7 @@ mod tests {
             serde_json::json!({"id":10,"state":"COMMENT","user":{"id":-2,"login":"forgejo-actions"}}),
         )
         .unwrap();
-        let record = serde_json::json!({"id":301,"user":{"id":-2,"login":"forgejo-actions"},"body":FINDING_BODY,"path":"src/a.rs","position":3,"pull_request_review_id":10});
+        let record = serde_json::json!({"id":301,"user":{"id":-2,"login":"forgejo-actions"},"body":finding_body(CLAIM_ID),"path":"src/a.rs","position":3,"pull_request_review_id":10});
         let root = Inline::in_review(record, &review, "maintainer").unwrap();
         Item {
             id: SafeForgejoId::new(301).unwrap(),
@@ -426,9 +426,7 @@ mod tests {
             "{warning}"
         );
         assert!(
-            warning.contains(
-                "Check claim 01M71ZA6QAKR3HA7G41W0553BP in review 01M71ZA6QAKR3HA7G41W0553BN"
-            ),
+            warning.contains(&format!("Check claim {CLAIM_ID} in review {REVIEW_ID}")),
             "{warning}"
         );
         assert!(warning.contains("Do not retry automatically"), "{warning}");
@@ -453,7 +451,9 @@ mod tests {
             .to_string();
         assert_eq!(
             warning,
-            "Warning: The reply exists and the review service recorded the dismissed disposition, but a later step failed: confirmation timed out\nCheck claim 01M71ZA6QAKR3HA7G41W0553BP in review 01M71ZA6QAKR3HA7G41W0553BN using 'dismiss 301 --dry-run --verbose' with the original message and any original --repo and --pr options.\nContinue only if the check succeeds, the current disposition ID is \"D1\", and the action and message match. Otherwise, stop and review the finding again.\nRun this command to get a stable snapshot. Continue only on exit 0:\nPR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7\nVerify that the selected snapshot conversation contains exactly the same comments as the Forgejo conversation, including replies, and that its anchorId identifies the first comment. Stop if grouping or order is uncertain. Check the conversation’s resolver.login. A null resolver in the snapshot may mean the server omitted it. Compare the snapshot with the current resolution in Forgejo. Stop if uncertain. If Forgejo shows a resolution that the snapshot omits, retrying can repeat the resolution request. Restore reliable resolver reporting before retrying in that case. After verification, rerun 'dismiss' without --dry-run.\nReply ID: 501"
+            format!(
+                "Warning: The reply exists and the review service recorded the dismissed disposition, but a later step failed: confirmation timed out\nCheck claim {CLAIM_ID} in review {REVIEW_ID} using 'dismiss 301 --dry-run --verbose' with the original message and any original --repo and --pr options.\nContinue only if the check succeeds, the current disposition ID is \"D1\", and the action and message match. Otherwise, stop and review the finding again.\nRun this command to get a stable snapshot. Continue only on exit 0:\nPR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7\nVerify that the selected snapshot conversation contains exactly the same comments as the Forgejo conversation, including replies, and that its anchorId identifies the first comment. Stop if grouping or order is uncertain. Check the conversation’s resolver.login. A null resolver in the snapshot may mean the server omitted it. Compare the snapshot with the current resolution in Forgejo. Stop if uncertain. If Forgejo shows a resolution that the snapshot omits, retrying can repeat the resolution request. Restore reliable resolver reporting before retrying in that case. After verification, rerun 'dismiss' without --dry-run.\nReply ID: 501"
+            )
         );
     }
 }
@@ -462,13 +462,15 @@ mod tests {
 mod standalone {
     use super::*;
     use crate::forge::fixture;
-    use crate::service::recorded;
+    use crate::service::{CLAIM_ID, REVIEW_ID, finding_body, recorded};
     use httpmock::prelude::*;
     use serde_json::json;
 
+    const REPLACEMENT: &str = "01M71ZA6QAKR3HA7G41W0553BQ";
+
     fn comment(author: i64) -> Item {
         let issue = serde_json::from_value(json!({
-            "id":401, "user":{"id":author,"login":"forgejo-actions"}, "body":crate::service::FINDING_BODY
+            "id":401, "user":{"id":author,"login":"forgejo-actions"}, "body":finding_body(CLAIM_ID)
         }))
         .unwrap();
         Item {
@@ -514,14 +516,14 @@ mod standalone {
         );
         assert!(
             warning.contains("landed as 'other' (ID 501), but fgj auth user names 'maintainer'")
-                && warning.ends_with(r#"Inspect the reactions.
-1. Check claim 01M71ZA6QAKR3HA7G41W0553BP in review 01M71ZA6QAKR3HA7G41W0553BN using 'dismiss 401 --dry-run --verbose' with the original message and any original --repo and --pr options.
+                && warning.ends_with(&format!(r#"Inspect the reactions.
+1. Check claim {CLAIM_ID} in review {REVIEW_ID} using 'dismiss 401 --dry-run --verbose' with the original message and any original --repo and --pr options.
 2. Continue only if the check succeeds, the current disposition ID is "D1", and the action and message match. Otherwise, stop and review the finding again.
 3. Do not run 'dismiss' again without --dry-run.
    Finish only the missing steps manually from the intended account: add hooray. Remove your other status reactions (eyes, confused, +1, -1, rocket).
 Finally, run from the intended account:
 PR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7
-On exit 0, verify viewerReactions and status on the original finding. Stop if the snapshot or result is uncertain."#),
+On exit 0, verify viewerReactions and status on the original finding. Stop if the snapshot or result is uncertain."#)),
             "{warning}"
         );
     }
@@ -592,7 +594,7 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
             then.json_body(json!([{"user":{"login":"maintainer"},"content":"hooray"}]));
         });
         let records = [
-            json!({"id":401,"user":{"id":-2,"login":"forgejo-actions"},"body":crate::service::FINDING_BODY,"path":"src/a","position":3,"pull_request_review_id":10,"created_at":"2026-01-02T00:00:00Z"}),
+            json!({"id":401,"user":{"id":-2,"login":"forgejo-actions"},"body":finding_body(CLAIM_ID),"path":"src/a","position":3,"pull_request_review_id":10,"created_at":"2026-01-02T00:00:00Z"}),
             sibling,
         ];
         let comments = records
@@ -611,7 +613,7 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
         let item = comment(-2);
         server.mock(|when,then|{
             when.method(GET).path("/api/v1/repos/owner/repo/issues/comments/401");
-            then.json_body(json!({"id":401,"issue_url":"https://forge.test/owner/repo/issues/7","user":{"id":-2,"login":"forgejo-actions"},"body":crate::service::FINDING_BODY.replace("01M71ZA6QAKR3HA7G41W0553BP","01M71ZA6QAKR3HA7G41W0553BQ")}));
+            then.json_body(json!({"id":401,"issue_url":"https://forge.test/owner/repo/issues/7","user":{"id":-2,"login":"forgejo-actions"},"body":finding_body(REPLACEMENT)}));
         });
         server.mock(|when, then| {
             when.method(GET)
@@ -626,14 +628,16 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
             when.method(DELETE);
             then.status(500);
         });
-        let error = dispose(
-            &fixture(&server),
-            &item,
-            Kind::Reopened,
-            "Decision",
-            false,
-            || Ok(recorded(&server, Kind::Reopened, "Decision")),
-        )
+        let forge = fixture(&server);
+        let error = dispose(&forge, &item, Kind::Reopened, "Decision", false, || {
+            Ok(recorded(
+                &server,
+                &forge,
+                &item.service_finding().unwrap(),
+                Kind::Reopened,
+                "Decision",
+            ))
+        })
         .unwrap_err();
         assert!(
             error
@@ -658,8 +662,7 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
     fn a_recorded_dismissal_does_not_mark_a_replacement_claim() {
         changed_finding(
             Kind::Dismissed,
-            crate::service::FINDING_BODY
-                .replace("01M71ZA6QAKR3HA7G41W0553BP", "01M71ZA6QAKR3HA7G41W0553BQ"),
+            finding_body(REPLACEMENT),
             serde_json::Value::Null,
         );
     }
@@ -668,8 +671,7 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
     fn a_recorded_reopening_cannot_reopen_a_replacement_claim() {
         changed_finding(
             Kind::Reopened,
-            crate::service::FINDING_BODY
-                .replace("01M71ZA6QAKR3HA7G41W0553BP", "01M71ZA6QAKR3HA7G41W0553BQ"),
+            finding_body(REPLACEMENT),
             json!({"login":"maintainer"}),
         );
     }
@@ -703,8 +705,15 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
             when.method(DELETE);
             then.status(500);
         });
-        let error = dispose(&fixture(&server), &item, kind, "Decision", false, || {
-            Ok(recorded(&server, kind, "Decision"))
+        let forge = fixture(&server);
+        let error = dispose(&forge, &item, kind, "Decision", false, || {
+            Ok(recorded(
+                &server,
+                &forge,
+                &item.service_finding().unwrap(),
+                kind,
+                "Decision",
+            ))
         })
         .unwrap_err();
         let warning = error.to_string();
@@ -791,14 +800,16 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
     fn reopening_preview_reports_a_matching_decision_even_when_ownership_is_unknown() {
         let server = MockServer::start();
         let item = undated_finding(&server);
-        let error = dispose(
-            &fixture(&server),
-            &item,
-            Kind::Reopened,
-            "New evidence",
-            true,
-            || Ok(recorded(&server, Kind::Reopened, "New evidence")),
-        )
+        let forge = fixture(&server);
+        let error = dispose(&forge, &item, Kind::Reopened, "New evidence", true, || {
+            Ok(recorded(
+                &server,
+                &forge,
+                &item.service_finding().unwrap(),
+                Kind::Reopened,
+                "New evidence",
+            ))
+        })
         .unwrap_err();
         assert_eq!(
             error.to_string(),
@@ -812,14 +823,16 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
     fn reopening_preview_reports_a_different_decision_before_ownership_checks() {
         let server = MockServer::start();
         let item = undated_finding(&server);
-        let error = dispose(
-            &fixture(&server),
-            &item,
-            Kind::Reopened,
-            "New evidence",
-            true,
-            || Ok(recorded(&server, Kind::Reopened, "Different evidence")),
-        )
+        let forge = fixture(&server);
+        let error = dispose(&forge, &item, Kind::Reopened, "New evidence", true, || {
+            Ok(recorded(
+                &server,
+                &forge,
+                &item.service_finding().unwrap(),
+                Kind::Reopened,
+                "Different evidence",
+            ))
+        })
         .unwrap_err();
         let report = error.to_string();
         assert!(
@@ -932,7 +945,7 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
         server.mock(|when, then| {
             when.method(GET)
                 .path("/api/v1/repos/owner/repo/issues/comments/401");
-            then.json_body(json!({"id":401,"issue_url":"https://forge.test/owner/repo/issues/7","user":{"id":-2,"login":"forgejo-actions"},"body":crate::service::FINDING_BODY}));
+            then.json_body(json!({"id":401,"issue_url":"https://forge.test/owner/repo/issues/7","user":{"id":-2,"login":"forgejo-actions"},"body":finding_body(CLAIM_ID)}));
         });
         server.mock(|when, then| {
             when.method(GET)
@@ -954,14 +967,16 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
             when.method(DELETE);
             then.status(500);
         });
-        let error = dispose(
-            &fixture(&server),
-            &item,
-            Kind::Dismissed,
-            "Decision",
-            false,
-            || Ok(recorded(&server, Kind::Dismissed, "Decision")),
-        )
+        let forge = fixture(&server);
+        let error = dispose(&forge, &item, Kind::Dismissed, "Decision", false, || {
+            Ok(recorded(
+                &server,
+                &forge,
+                &item.service_finding().unwrap(),
+                Kind::Dismissed,
+                "Decision",
+            ))
+        })
         .unwrap_err();
         assert!(
             error
@@ -1008,7 +1023,7 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
         server.mock(|when, then| {
             when.method(GET)
                 .path("/api/v1/repos/owner/repo/pulls/7/reviews/10/comments");
-            then.json_body(json!([{"id":401,"user":{"id":-2,"login":"forgejo-actions"},"body":crate::service::FINDING_BODY,"path":"src/a","position":3,"pull_request_review_id":10,"created_at":"2026-01-02T00:00:00Z","resolver":null}]));
+            then.json_body(json!([{"id":401,"user":{"id":-2,"login":"forgejo-actions"},"body":finding_body(CLAIM_ID),"path":"src/a","position":3,"pull_request_review_id":10,"created_at":"2026-01-02T00:00:00Z","resolver":null}]));
         });
         let writes = server.mock(|when, then| {
             when.method(POST);
@@ -1018,14 +1033,16 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
             when.method(DELETE);
             then.status(500);
         });
-        let error = dispose(
-            &fixture(&server),
-            &item,
-            Kind::Dismissed,
-            "Decision",
-            false,
-            || Ok(recorded(&server, Kind::Dismissed, "Decision")),
-        )
+        let forge = fixture(&server);
+        let error = dispose(&forge, &item, Kind::Dismissed, "Decision", false, || {
+            Ok(recorded(
+                &server,
+                &forge,
+                &item.service_finding().unwrap(),
+                Kind::Dismissed,
+                "Decision",
+            ))
+        })
         .unwrap_err();
         assert!(
             error
@@ -1100,7 +1117,7 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
         server.mock(|when, then| {
             when.method(GET)
                 .path("/api/v1/repos/owner/repo/pulls/7/reviews/10/comments");
-            then.json_body(json!([{"id":401,"user":{"id":-2,"login":"forgejo-actions"},"body":crate::service::FINDING_BODY,"path":"src/a","position":3,"pull_request_review_id":10,"created_at":"2026-01-02T00:00:00Z","resolver":null}]));
+            then.json_body(json!([{"id":401,"user":{"id":-2,"login":"forgejo-actions"},"body":finding_body(CLAIM_ID),"path":"src/a","position":3,"pull_request_review_id":10,"created_at":"2026-01-02T00:00:00Z","resolver":null}]));
         });
         let reaction_write = server.mock(|when, then| {
             when.method(POST)
@@ -1119,14 +1136,16 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
             when.path_includes("/resolution");
             then.status(500);
         });
-        let error = dispose(
-            &fixture(&server),
-            &item,
-            Kind::Dismissed,
-            "Decision",
-            false,
-            || Ok(recorded(&server, Kind::Dismissed, "Decision")),
-        )
+        let forge = fixture(&server);
+        let error = dispose(&forge, &item, Kind::Dismissed, "Decision", false, || {
+            Ok(recorded(
+                &server,
+                &forge,
+                &item.service_finding().unwrap(),
+                Kind::Dismissed,
+                "Decision",
+            ))
+        })
         .unwrap_err();
         assert!(
             error.to_string().contains(

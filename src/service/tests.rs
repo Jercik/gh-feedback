@@ -201,18 +201,30 @@ fn refuses_a_redirect_without_following_it() {
     destination.assert_calls(0);
 }
 
-pub(crate) fn recorded(server: &MockServer, kind: Kind, message: &str) -> Service {
+pub(crate) const REVIEW_ID: &str = "01M71ZA6QAKR3HA7G41W0553BN";
+pub(crate) const CLAIM_ID: &str = "01M71ZA6QAKR3HA7G41W0553BP";
+
+pub(crate) fn finding_body(claim: &str) -> String {
+    format!("<!-- review:claim:{claim} -->\nclaim `{claim}` of review `{REVIEW_ID}`")
+}
+
+pub(crate) fn recorded(
+    server: &MockServer,
+    forge: &Forge,
+    finding: &Finding,
+    kind: Kind,
+    message: &str,
+) -> Service {
+    let review = format!("/v1/reviews/{}", finding.review_id);
     server.mock(|when, then| {
-        when.method(GET)
-            .path("/v1/reviews/01M71ZA6QAKR3HA7G41W0553BN");
-        then.json_body(json!({"review":{"repo":{"forge_host":"forge.test","slug":"owner/repo"}}}));
+        when.method(GET).path(&review);
+        then.json_body(json!({"review":{"repo":{"forge_host":forge.host,"slug":forge.slug}}}));
     });
     server.mock(|when, then| {
-        when.method(GET)
-            .path("/v1/reviews/01M71ZA6QAKR3HA7G41W0553BN/claims");
+        when.method(GET).path(format!("{review}/claims"));
         then.json_body(json!({
             "items": [{
-                "id":"01M71ZA6QAKR3HA7G41W0553BP", "anchor":{"path":"src/a"},
+                "id":finding.claim_id, "anchor":{"path":finding.inline_path},
                 "disposition":{"current":{
                     "id":"D1", "kind":kind, "rationale":message,
                     "created_at":"2026-11-10T11:00:00Z"
@@ -221,7 +233,12 @@ pub(crate) fn recorded(server: &MockServer, kind: Kind, message: &str) -> Servic
             "next_after":null
         }));
     });
-    service(server)
+    Service::new(
+        &forge.host,
+        &forge.slug,
+        server.base_url(),
+        "fixture-capability".into(),
+    )
 }
 
 #[test]

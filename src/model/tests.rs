@@ -252,7 +252,7 @@ fn marked_comment(review: &Review, native_id: Option<u64>) -> Result<Inline> {
         json!({
             "id": 21, "path":"src/a","pull_request_review_id": native_id,
             "user":{"id":-2,"login":"actions"},
-            "body":crate::service::FINDING_BODY
+            "body":crate::service::finding_body(crate::service::CLAIM_ID)
         }),
         review,
         "me",
