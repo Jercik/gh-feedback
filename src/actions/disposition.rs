@@ -149,9 +149,11 @@ impl Plan {
                 "Inspect the reactions.\n1. {verify}\n2. {conditions}\n3. {}",
                 self.manual_steps(context)
             ),
-            UpdateError::Failed(_) | UpdateError::Unchanged(_) => {
-                format!("{verify}\n{conditions}\n{}", self.verified_retry(context))
-            }
+            UpdateError::Failed(_) | UpdateError::Unchanged(_) => format!(
+                "{verify}\n{conditions}\nIf any response, including an earlier one, named an unexpected account, do not rerun '{}' without --dry-run, even after correcting the login. Follow the steps under \"Unexpected account in a response\" in that dry run's output instead.\nIf no response did:\n{}",
+                self.name,
+                self.verified_retry(context)
+            ),
         };
         let reply = receipt.reply();
         let landed = if reply.is_some() {
@@ -454,7 +456,7 @@ mod tests {
         assert_eq!(
             warning,
             format!(
-                "Warning: The reply exists and the review service recorded the dismissed disposition, but a later step failed: confirmation timed out\nCheck claim {CLAIM_ID} in review {REVIEW_ID} using 'dismiss 301 --dry-run --verbose' with the original message and any original --repo and --pr options.\nContinue only if the check succeeds, the current disposition ID is \"D1\", and the action and message match. Otherwise, stop and review the finding again.\nRun this command to get a stable snapshot. Continue only on exit 0:\nPR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7\nVerify that the selected snapshot conversation contains exactly the same comments as the Forgejo conversation, including replies, and that its anchorId identifies the first comment. Stop if grouping or order is uncertain. Check the conversation’s resolver.login. A null resolver in the snapshot may mean the server omitted it. Compare the snapshot with the current resolution in Forgejo. Stop if uncertain. If Forgejo shows a resolution that the snapshot omits, retrying can repeat the resolution request. Restore reliable resolver reporting before retrying in that case. After verification, rerun 'dismiss' without --dry-run.\nReply ID: 501"
+                "Warning: The reply exists and the review service recorded the dismissed disposition, but a later step failed: confirmation timed out\nCheck claim {CLAIM_ID} in review {REVIEW_ID} using 'dismiss 301 --dry-run --verbose' with the original message and any original --repo and --pr options.\nContinue only if the check succeeds, the current disposition ID is \"D1\", and the action and message match. Otherwise, stop and review the finding again.\nIf any response, including an earlier one, named an unexpected account, do not rerun 'dismiss' without --dry-run, even after correcting the login. Follow the steps under \"Unexpected account in a response\" in that dry run's output instead.\nIf no response did:\nRun this command to get a stable snapshot. Continue only on exit 0:\nPR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7\nVerify that the selected snapshot conversation contains exactly the same comments as the Forgejo conversation, including replies, and that its anchorId identifies the first comment. Stop if grouping or order is uncertain. Check the conversation’s resolver.login. A null resolver in the snapshot may mean the server omitted it. Compare the snapshot with the current resolution in Forgejo. Stop if uncertain. If Forgejo shows a resolution that the snapshot omits, retrying can repeat the resolution request. Restore reliable resolver reporting before retrying in that case. After verification, rerun 'dismiss' without --dry-run.\nReply ID: 501"
             )
         );
     }
