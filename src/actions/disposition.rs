@@ -294,20 +294,12 @@ mod tests {
     use crate::service::{CLAIM_ID, REVIEW_ID, finding_body};
 
     fn inline_item() -> Item {
-        use crate::{
-            actions::{Source, Thread},
-            model::{Inline, Review, SafeForgejoId},
-        };
-        let review: Review = serde_json::from_value(
+        let review = serde_json::from_value(
             serde_json::json!({"id":10,"state":"COMMENT","user":{"id":-2,"login":"forgejo-actions"}}),
         )
         .unwrap();
         let record = serde_json::json!({"id":301,"user":{"id":-2,"login":"forgejo-actions"},"body":finding_body(CLAIM_ID),"path":"src/a.rs","position":3,"pull_request_review_id":10});
-        let root = Inline::in_review(record, &review, "maintainer").unwrap();
-        Item {
-            id: SafeForgejoId::new(301).unwrap(),
-            source: Source::Thread(Thread::find(vec![root], 301).unwrap()),
-        }
+        crate::actions::thread_item(&review, [record], 301)
     }
 
     #[test]
@@ -581,12 +573,8 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
     }
 
     fn finding_with_sibling(server: &MockServer, sibling: serde_json::Value) -> Item {
-        use crate::{
-            actions::{Source, Thread},
-            model::{Inline, Review, SafeForgejoId},
-        };
         let raw = json!({"id":10,"state":"COMMENT","user":{"id":-2,"login":"forgejo-actions"}});
-        let review: Review = serde_json::from_value(raw.clone()).unwrap();
+        let review = serde_json::from_value(raw.clone()).unwrap();
         server.mock(|when, then| {
             when.method(GET)
                 .path("/api/v1/repos/owner/repo/pulls/7/reviews/10");
@@ -601,14 +589,7 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
             json!({"id":401,"user":{"id":-2,"login":"forgejo-actions"},"body":finding_body(CLAIM_ID),"path":"src/a","position":3,"pull_request_review_id":10,"created_at":"2026-01-02T00:00:00Z"}),
             sibling,
         ];
-        let comments = records
-            .into_iter()
-            .map(|record| Inline::in_review(record, &review, "maintainer").unwrap())
-            .collect();
-        Item {
-            id: SafeForgejoId::new(401).unwrap(),
-            source: Source::Thread(Thread::find(comments, 401).unwrap()),
-        }
+        crate::actions::thread_item(&review, records, 401)
     }
 
     #[test]
@@ -886,10 +867,7 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
 
     #[test]
     fn recovery_rejects_an_oversized_inline_reply_id() {
-        use crate::{
-            actions::{Source, Thread},
-            model::{Inline, Review},
-        };
+        use crate::model::Review;
         const UNUSED_API: &str = "not a url";
         let review = Review {
             id: 10,
@@ -899,15 +877,7 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
             json!({"id":9007199254740992_u64,"user":{"login":"maintainer"},"body":"<!-- gh-feedback:reply-to:201 -->\n\nNew evidence","path":"src/a","position":3,"pull_request_review_id":10}),
             json!({"id":201,"body":"Please fix","path":"src/a","position":3,"pull_request_review_id":10}),
         ];
-        let invalid: Vec<_> = records
-            .into_iter()
-            .map(|record| Inline::in_review(record, &review, "maintainer").unwrap())
-            .collect();
-
-        let item = Item {
-            id: crate::model::SafeForgejoId::new(201).unwrap(),
-            source: Source::Thread(Thread::find(invalid, 201).unwrap()),
-        };
+        let item = crate::actions::thread_item(&review, records, 201);
         let error = item
             .own_replies(&crate::forge::fixture_at(UNUSED_API.into()))
             .err()

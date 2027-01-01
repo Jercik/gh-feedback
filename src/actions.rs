@@ -64,6 +64,21 @@ struct Item {
     id: SafeForgejoId,
     source: Source,
 }
+#[cfg(test)]
+fn thread_item(
+    review: &model::Review,
+    records: impl IntoIterator<Item = serde_json::Value>,
+    target: u64,
+) -> Item {
+    let comments = records
+        .into_iter()
+        .map(|record| Inline::in_review(record, review, "maintainer").unwrap())
+        .collect();
+    Item {
+        id: SafeForgejoId::new(target).unwrap(),
+        source: Source::Thread(Thread::find(comments, target).unwrap()),
+    }
+}
 struct StatusTransition<'a> {
     item: &'a Item,
     forge: &'a Forge,

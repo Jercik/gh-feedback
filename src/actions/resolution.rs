@@ -719,15 +719,18 @@ mod tests {
                 .contains("not provide enough information to group the comments"),
             "{error:#}"
         );
-        use crate::actions::{Item, Prepared, Source, Thread};
+        use crate::actions::{Prepared, thread_item};
         pending_inline(&server);
-        let prior = comment(
-            json!({"id":10,"path":"a","position":1,"pull_request_review_id":7,"resolver":{"login":"maintainer"}}),
+        let item = thread_item(
+            &crate::model::Review {
+                id: 7,
+                ..Default::default()
+            },
+            [
+                json!({"id":10,"path":"a","position":1,"pull_request_review_id":7,"resolver":{"login":"maintainer"}}),
+            ],
+            10,
         );
-        let item = Item {
-            id: crate::model::SafeForgejoId::new(10).unwrap(),
-            source: Source::Thread(Thread::find(vec![prior], 10).unwrap()),
-        };
         let transition = item.transition(&forge).unwrap();
         let error = Prepared::start(&transition).unwrap().apply().unwrap_err();
         assert!(
