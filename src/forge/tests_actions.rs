@@ -189,8 +189,7 @@ fn ack_restores_only_if_the_update_could_have_changed_reactions() {
     let server = MockServer::start();
     let writes = failed_ack(&server, AckFailure::AddRocket(403));
     writes.clear_eyes.assert_calls(0);
-    writes.remove_rocket.assert_calls(0);
-    writes.restore_eyes.assert_calls(0);
+    writes.assert_rollback_calls(0);
 }
 
 #[test]
@@ -198,8 +197,7 @@ fn ack_restores_after_an_uncertain_add() {
     let server = MockServer::start();
     let writes = failed_ack(&server, AckFailure::AddRocket(500));
     writes.clear_eyes.assert_calls(0);
-    writes.remove_rocket.assert();
-    writes.restore_eyes.assert();
+    writes.assert_rollback_calls(1);
 }
 
 #[test]
@@ -207,8 +205,7 @@ fn ack_restores_after_a_rejected_clear() {
     let server = MockServer::start();
     let writes = failed_ack(&server, AckFailure::ClearEyes(403));
     writes.clear_eyes.assert();
-    writes.remove_rocket.assert();
-    writes.restore_eyes.assert();
+    writes.assert_rollback_calls(1);
 }
 
 enum AckFailure {
@@ -220,6 +217,13 @@ struct AckWrites<'a> {
     clear_eyes: httpmock::Mock<'a>,
     remove_rocket: httpmock::Mock<'a>,
     restore_eyes: httpmock::Mock<'a>,
+}
+
+impl AckWrites<'_> {
+    fn assert_rollback_calls(&self, expected: usize) {
+        self.remove_rocket.assert_calls(expected);
+        self.restore_eyes.assert_calls(expected);
+    }
 }
 
 fn failed_ack(server: &MockServer, failure: AckFailure) -> AckWrites<'_> {
