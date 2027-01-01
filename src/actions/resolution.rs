@@ -331,6 +331,7 @@ fn apply(forge: &Forge, next: Plan, intent: Intent) -> Result<bool, UpdateError>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::fixtures::{self, comment};
     use serde_json::{Value, json};
     fn verified_address(members: Members<'_>) -> Anchor {
         let First::Verified(anchor) = members.group.first().unwrap() else {
@@ -343,30 +344,9 @@ mod tests {
         Start::Reopen(Anchor::fixture(review, id))
     }
 
-    fn comment(raw: Value) -> Inline {
-        let enclosing = raw
-            .get("pull_request_review_id")
-            .map_or(7, |id| id.as_u64().unwrap());
-        Inline::in_review(
-            raw,
-            &crate::model::Review {
-                id: enclosing,
-                ..Default::default()
-            },
-            "viewer",
-        )
-        .unwrap()
-    }
     #[test]
     fn submillisecond_timestamps_choose_the_earliest_resolver() {
-        let all = [
-            comment(
-                json!({"id":8,"path":"a","position":2,"pull_request_review_id":7,"created_at":"2026-01-01T00:00:00.0002Z","resolver":{"login":"later"}}),
-            ),
-            comment(
-                json!({"id":9,"path":"a","position":2,"pull_request_review_id":7,"created_at":"2026-01-01T00:00:00.0001Z","resolver":{"login":"earlier"}}),
-            ),
-        ];
+        let all = fixtures::submillisecond_comments();
         assert_eq!(
             start_for(&all, all[0].id, "earlier").unwrap(),
             reopening(7, 9)
@@ -375,35 +355,14 @@ mod tests {
             start_for(&all, all[0].id, "later").unwrap(),
             Start::Preserved
         );
-        assert_eq!(crate::snapshot::single_conversation(&all).anchor_id, 9);
     }
     #[test]
     fn native_resolution_uses_the_earliest_dated_anchor_then_lowest_id() {
-        let all = [
-            comment(
-                json!({"id":1,"path":"a","position":2,"pull_request_review_id":7,"created_at":"invalid"}),
-            ),
-            comment(
-                json!({"id":4,"path":"a","position":2,"pull_request_review_id":7,"created_at":"2026-01-01T00:00:00Z","resolver":{"login":"first"}}),
-            ),
-            comment(
-                json!({"id":3,"path":"a","position":0,"original_position":0,"extra_lines_count":2,"pull_request_review_id":7,"created_at":"2026-01-01T00:00:00Z","resolver":{"login":"maintainer"}}),
-            ),
-            comment(
-                json!({"id":5,"path":"a","position":2,"pull_request_review_id":7,"created_at":"2026-01-01T00:00:00Z","resolver":{"login":"last-tied"}}),
-            ),
-            comment(
-                json!({"id":2,"path":"a","position":2,"pull_request_review_id":7,"created_at":"2026-01-02T00:00:00Z","resolver":{"login":"later"}}),
-            ),
-        ];
-        let snapshot = crate::snapshot::single_conversation(&all);
-        assert_eq!(snapshot.resolver.as_ref().unwrap().author(), "maintainer");
-        assert!(
-            Members::collect(&all, all[0].id)
-                .unwrap()
-                .group
-                .first()
-                .is_err()
+        let all = fixtures::tied_comments_with_invalid_timestamp();
+        let members = Members::collect(&all, all[0].id).unwrap();
+        assert_eq!(
+            members.group.first().err().unwrap().to_string(),
+            "Cannot verify the first comment: missing or invalid created_at on #1. Check that comment in Forgejo before retrying"
         );
         assert_eq!(
             verified_address(Members::collect(&all[1..], all[1].id).unwrap()),

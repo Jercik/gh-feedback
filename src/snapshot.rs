@@ -35,12 +35,6 @@ fn conversations(comments: Vec<Inline>) -> Vec<Conversation> {
     result
 }
 
-#[cfg(test)]
-pub(crate) fn single_conversation(comments: &[Inline]) -> Conversation {
-    let [conversation]: [Conversation; 1] = conversations(comments.to_vec()).try_into().unwrap();
-    conversation
-}
-
 pub fn sweep(forge: &Forge, viewer: &str) -> Result<(Comments, Vec<String>)> {
     let mut diagnostics = Vec::new();
     let (total_count, records) = forge.reviews()?;
@@ -162,4 +156,28 @@ pub fn snapshot(forge: &Forge, requested: Option<&str>) -> Result<Snapshot> {
         comments,
         pull,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::fixtures;
+
+    #[test]
+    fn anchor_order_preserves_submillisecond_precision() {
+        let [conversation]: [_; 1] = conversations(fixtures::submillisecond_comments().into())
+            .try_into()
+            .unwrap();
+        assert_eq!(conversation.anchor_id, 9);
+    }
+
+    #[test]
+    fn earliest_tie_uses_lowest_id_despite_an_invalid_timestamp() {
+        let [conversation]: [_; 1] =
+            conversations(fixtures::tied_comments_with_invalid_timestamp().into())
+                .try_into()
+                .unwrap();
+        assert_eq!(conversation.anchor_id, 3);
+        assert_eq!(conversation.resolver.unwrap().author(), "maintainer");
+    }
 }
