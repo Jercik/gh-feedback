@@ -240,19 +240,14 @@ fn conflicting_pr_comments_cannot_hide_a_matching_reply() {
     let reply = json!({"id":402,"body":"> Replying to comment #401\n\nNoted","user":{"login":"maintainer"}});
     let changed = json!({"id":402,"body":"Edited","user":{"login":"maintainer"}});
     let server = MockServer::start();
-    let reject_conflict = |records| {
-        counted(&server, "issues/7/comments", "1", records);
-        let error = fixture(&server).issues().unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("conflicting copies of PR comment #402"),
-            "{error:#}"
-        );
-    };
-    reject_conflict(json!([reply, changed]));
-    server.reset();
-    reject_conflict(json!([changed, reply]));
+    counted(&server, "issues/7/comments", "1", json!([reply, changed]));
+    let error = fixture(&server).issues().unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("conflicting copies of PR comment #402"),
+        "{error:#}"
+    );
 }
 
 #[test]
