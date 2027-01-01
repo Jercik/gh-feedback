@@ -27,6 +27,8 @@ enum Access {
 
 const ACCOUNT_CHECK: &str = "If an earlier response named another account, inspect the reactions before changing any. Compare the token account with the login stored by fgj. Correct the login only if they differ.";
 
+const NO_DISPOSITION_ID_STOP: &str = "If you are resuming a dismissal and the warning gave no disposition ID, stop and review the finding again.";
+
 fn restore_dismissal(id: u64) -> String {
     format!(
         "If a dismissal stopped partway, check the decision. Run {}. Stop and review the finding again if the decision does not match the warning.",
@@ -36,7 +38,7 @@ fn restore_dismissal(id: u64) -> String {
 
 fn not_dismissed(id: u64) -> String {
     format!(
-        "Error: Your status on item #{id} is not dismissed. {ACCOUNT_CHECK}\n{}\nIf no dismissal is pending, use 'start {id}' on the same PR to continue work. This can reopen a conversation you resolved.",
+        "Error: Your status on item #{id} is not dismissed. {ACCOUNT_CHECK} {NO_DISPOSITION_ID_STOP}\n{}\nIf no dismissal is pending, use 'start {id}' on the same PR to continue work. This can reopen a conversation you resolved.",
         restore_dismissal(id)
     )
 }
@@ -72,7 +74,7 @@ pub(super) fn plan(kind: Kind) -> Plan {
             check: |id, status| match status {
                 Status::Dismissed => Ok(Access::NewOrRecorded),
                 s if s.done() => bail!(
-                    "{} {ACCOUNT_CHECK} If you are resuming a dismissal and the warning gave no disposition ID, stop and review the finding again. {}\n{}",
+                    "{} {ACCOUNT_CHECK} {NO_DISPOSITION_ID_STOP} {}\n{}",
                     super::already(id, s),
                     super::clear_status(id),
                     restore_dismissal(id)
@@ -369,7 +371,7 @@ mod tests {
         };
         assert_eq!(
             reason(301),
-            "Error: Your status on item #301 is not dismissed. If an earlier response named another account, inspect the reactions before changing any. Compare the token account with the login stored by fgj. Correct the login only if they differ.\nIf a dismissal stopped partway, check the decision. Run 'dismiss 301 --dry-run --verbose' with the original message and any original --repo and --pr options. Stop and review the finding again if the decision does not match the warning.\nIf no dismissal is pending, use 'start 301' on the same PR to continue work. This can reopen a conversation you resolved."
+            "Error: Your status on item #301 is not dismissed. If an earlier response named another account, inspect the reactions before changing any. Compare the token account with the login stored by fgj. Correct the login only if they differ. If you are resuming a dismissal and the warning gave no disposition ID, stop and review the finding again.\nIf a dismissal stopped partway, check the decision. Run 'dismiss 301 --dry-run --verbose' with the original message and any original --repo and --pr options. Stop and review the finding again if the decision does not match the warning.\nIf no dismissal is pending, use 'start 301' on the same PR to continue work. This can reopen a conversation you resolved."
         );
         Ok(())
     }
