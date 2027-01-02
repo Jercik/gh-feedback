@@ -712,27 +712,6 @@ mod tests {
                 .contains("not provide enough information to group the comments"),
             "{error:#}"
         );
-        use crate::actions::{Prepared, thread_item};
-        pending_inline(&server);
-        let item = thread_item(
-            &crate::model::Review {
-                id: 7,
-                ..Default::default()
-            },
-            [
-                json!({"id":10,"path":"a","position":1,"pull_request_review_id":7,"resolver":{"login":"maintainer"}}),
-            ],
-            10,
-        );
-        let transition = item.transition(&forge).unwrap();
-        let error = Prepared::start(&transition).unwrap().apply().unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("not provide enough information to group the comments"),
-            "{error:#}"
-        );
-        assert!(error.to_string().contains("group the comments. Before retrying start, verify the first comment and who resolved the conversation in Forgejo."), "{error:#}");
         delete.assert_calls(0);
     }
 

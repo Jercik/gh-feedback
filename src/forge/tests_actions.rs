@@ -963,7 +963,7 @@ fn start_stops_when_the_finding_becomes_an_orphan_reply() {
 fn start_stops_when_the_second_listing_loses_ownership_evidence() {
     start_stops_before_writing(
         json!([{"id":401,"position":3,"pull_request_review_id":10}]),
-        "not provide enough information to group the comments",
+        "not provide enough information to group the comments. Before retrying start",
     );
 }
 
