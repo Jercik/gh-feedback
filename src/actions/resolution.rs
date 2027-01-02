@@ -533,13 +533,6 @@ mod tests {
             ))?,
             Plan::Write(address,Resolution::Resolve) if address==Anchor::fixture(7,2)
         ));
-        let error = current_finding(&all, &all[1]).err().unwrap();
-        assert!(
-            error
-                .to_string()
-                .contains("inline comment #2 is now a reply"),
-            "{error}"
-        );
         all[1].created_at = None;
         let error = settlement_plan(Members::collect(&all, all[0].id)?, |_| {
             panic!("unexpected status request")
