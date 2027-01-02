@@ -196,7 +196,7 @@ pub(super) fn dispose(
     let transition = item.transition(forge)?;
     let access = (plan.check)(id, transition.status())?;
 
-    let read = || Decision::check(connect()?, forge.pr, &finding, kind, message);
+    let read = || Decision::check(connect()?, forge.pr, finding, kind, message);
     let steps = match plan.kind {
         Kind::Dismissed => dismissal_steps(),
         Kind::Reopened => match transition.start_plan() {
@@ -254,12 +254,12 @@ pub(super) fn dispose(
             crate::verbose!("Recording {} with the review service...", plan.outcome);
             pending
                 .record(reply)
-                .map_err(|failure| plan.warning(&recovery(), &finding, failure))?
+                .map_err(|failure| plan.warning(&recovery(), finding, failure))?
         }
     };
     crate::verbose!("Finishing the item...");
     if let Err(error) = prepared.apply() {
-        return Err(plan.recorded_warning(&recovery(), &finding, receipt, error));
+        return Err(plan.recorded_warning(&recovery(), finding, receipt, error));
     }
     crate::verbose!("{} {kind:?} #{}.", crate::success(), item.id());
     if let Some(reply) = receipt.reply() {
@@ -387,7 +387,7 @@ mod tests {
         let warning = plan(Kind::Reopened)
             .warning(
                 &recovery(&item),
-                &item.service_finding().unwrap(),
+                item.service_finding().unwrap(),
                 Failure::Recorded {
                     receipt: Receipt::existing("D1".into()),
                     error: anyhow!("timeout"),
@@ -410,7 +410,7 @@ mod tests {
         let warning = plan(Kind::Reopened)
             .warning(
                 &recovery(&item),
-                &item.service_finding().unwrap(),
+                item.service_finding().unwrap(),
                 Failure::UnverifiedWrite {
                     reply: ReplyRef::new(501, Some("https://forge.test/#501".into())).unwrap(),
                     error: anyhow!("write failed"),
@@ -438,7 +438,7 @@ mod tests {
         let warning = plan(Kind::Dismissed)
             .warning(
                 &recovery(&item),
-                &item.service_finding().unwrap(),
+                item.service_finding().unwrap(),
                 Failure::Recorded {
                     receipt: Receipt::written("D1".into(), ReplyRef::new(501, None).unwrap()),
                     error: anyhow!("confirmation timed out"),
@@ -471,7 +471,7 @@ mod standalone {
         .unwrap();
         Item {
             id: crate::model::SafeForgejoId::new(401).unwrap(),
-            source: crate::actions::Source::Comment(Box::new(issue)),
+            source: crate::actions::Source::comment(issue),
         }
     }
 
@@ -496,7 +496,7 @@ mod standalone {
         let warning = plan(Kind::Dismissed)
             .recorded_warning(
                 &recovery(&item),
-                &item.service_finding().unwrap(),
+                item.service_finding().unwrap(),
                 Receipt::existing("D1".into()),
                 UpdateError::AccountMismatch(anyhow!(
                     "Reaction landed as 'other' (ID 501), but fgj auth user names 'maintainer'. Before acting again, compare the token account with the login stored by fgj."
@@ -618,7 +618,7 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
             Ok(recorded(
                 &server,
                 &forge,
-                &item.service_finding().unwrap(),
+                item.service_finding().unwrap(),
                 Kind::Reopened,
                 "Decision",
             ))
@@ -695,7 +695,7 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
             Ok(recorded(
                 &server,
                 &forge,
-                &item.service_finding().unwrap(),
+                item.service_finding().unwrap(),
                 kind,
                 "Decision",
             ))
@@ -790,7 +790,7 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
             Ok(recorded(
                 &server,
                 &forge,
-                &item.service_finding().unwrap(),
+                item.service_finding().unwrap(),
                 Kind::Reopened,
                 "New evidence",
             ))
@@ -813,7 +813,7 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
             Ok(recorded(
                 &server,
                 &forge,
-                &item.service_finding().unwrap(),
+                item.service_finding().unwrap(),
                 Kind::Reopened,
                 "Different evidence",
             ))
@@ -946,7 +946,7 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
             Ok(recorded(
                 &server,
                 &forge,
-                &item.service_finding().unwrap(),
+                item.service_finding().unwrap(),
                 Kind::Dismissed,
                 "Decision",
             ))
@@ -1012,7 +1012,7 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
             Ok(recorded(
                 &server,
                 &forge,
-                &item.service_finding().unwrap(),
+                item.service_finding().unwrap(),
                 Kind::Dismissed,
                 "Decision",
             ))
@@ -1115,7 +1115,7 @@ On exit 0, verify viewerReactions and status on the original finding. Stop if th
             Ok(recorded(
                 &server,
                 &forge,
-                &item.service_finding().unwrap(),
+                item.service_finding().unwrap(),
                 Kind::Dismissed,
                 "Decision",
             ))

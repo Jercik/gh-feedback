@@ -11,7 +11,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use recovery::OwnershipCheck;
 use resolution::{Completion, REOPEN_FIRST, Start, complete, start_for};
-use std::{borrow::Cow, io, os::fd::AsFd};
+use std::{io, os::fd::AsFd};
 
 struct Thread {
     comments: Vec<Inline>,
@@ -54,7 +54,13 @@ impl Thread {
 enum Source {
     Thread(Thread),
     Review(User),
-    Comment(Box<model::Issue>),
+    Comment(Box<model::Issue>, Option<service::Finding>),
+}
+impl Source {
+    fn comment(issue: model::Issue) -> Self {
+        let finding = issue.service_finding();
+        Self::Comment(Box::new(issue), finding)
+    }
 }
 enum ReplyChannel<'a> {
     Thread(&'a Thread, u64),
@@ -138,7 +144,7 @@ impl Item {
             ensure!(!r.unpublished, missing());
             Source::Review(r.user.clone())
         } else if let Some(issue) = forge.issue(id)? {
-            Source::Comment(Box::new(issue))
+            Source::comment(issue)
         } else {
             let viewer = forge.viewer()?;
             Source::Thread(
@@ -147,7 +153,7 @@ impl Item {
         };
         let target = match &source {
             Source::Thread(thread) => thread.root().id,
-            Source::Review(_) | Source::Comment(_) => id,
+            Source::Review(_) | Source::Comment(..) => id,
         };
         let id = SafeForgejoId::new(target)
             .map_err(|error| anyhow::anyhow!("Invalid inline action target #{error}"))?;
@@ -159,17 +165,14 @@ impl Item {
             _ => None,
         }
     }
-    fn service_finding(&self) -> Option<Cow<'_, service::Finding>> {
+    fn service_finding(&self) -> Option<&service::Finding> {
         match &self.source {
-            Source::Thread(thread) => thread.root().service_finding.as_ref().map(Cow::Borrowed),
-            Source::Comment(comment) => comment.service_finding().map(Cow::Owned),
+            Source::Thread(thread) => thread.root().service_finding.as_ref(),
+            Source::Comment(_, finding) => finding.as_ref(),
             Source::Review(_) => None,
         }
     }
-    fn confirmed_service_finding(
-        &self,
-        forge: &Forge,
-    ) -> Result<Option<Cow<'_, service::Finding>>> {
+    fn confirmed_service_finding(&self, forge: &Forge) -> Result<Option<&service::Finding>> {
         let finding = self.service_finding();
         if finding.is_some()
             && let Some(comment) = self.inline()
@@ -183,7 +186,7 @@ impl Item {
         let (kind, user) = match &self.source {
             Source::Thread(thread) => ("thread", &thread.root().user),
             Source::Review(u) => ("review", u),
-            Source::Comment(comment) => ("comment", &comment.user),
+            Source::Comment(comment, _) => ("comment", &comment.user),
         };
         verbose!("Found {kind} #{} by @{}", self.id(), user.author());
         if let Some(c) = self.inline().filter(|c| !c.path.is_empty()) {
@@ -210,7 +213,7 @@ impl Item {
                 None => ReplyChannel::Issue(markers::Subject::Inline),
             },
             Source::Review(_) => ReplyChannel::Issue(markers::Subject::Review),
-            Source::Comment(_) => ReplyChannel::Issue(markers::Subject::Comment),
+            Source::Comment(..) => ReplyChannel::Issue(markers::Subject::Comment),
         }
     }
     fn reply(&self, forge: &Forge, message: &str) -> Result<ReplyRef> {
@@ -257,7 +260,7 @@ impl Item {
             "Error: Inline reply #{} has no tracked finding. Use 'reply' to comment without changing status.",
             self.id()
         );
-        let Source::Comment(comment) = &self.source else {
+        let Source::Comment(comment, _) = &self.source else {
             return Ok(());
         };
         let viewer = forge.viewer()?;
@@ -277,7 +280,7 @@ impl Item {
     }
 
     fn viewer_state(&self, forge: &Forge) -> Result<ViewerState> {
-        forge.action_state(self.id(), self.service_finding().as_deref())
+        forge.action_state(self.id(), self.service_finding())
     }
 
     fn transition<'a>(&'a self, forge: &'a Forge) -> Result<StatusTransition<'a>> {
@@ -378,7 +381,7 @@ impl StatusTransition<'_> {
                 .item
                 .service_finding()
                 .expect("a disposition requires a confirmed service finding");
-            if current.as_ref() != Some(expected.as_ref()) {
+            if current.as_ref() != Some(expected) {
                 return Err(UpdateError::Unchanged(anyhow::anyhow!(
                     "The review-service finding on comment #{id} changed. Check the original decision and the current comment in Forgejo before retrying."
                 )));
@@ -428,7 +431,7 @@ impl StatusTransition<'_> {
     fn start_plan(&self) -> Result<Start> {
         match &self.item.source {
             Source::Thread(thread) => thread.start(self.forge.viewer()?),
-            Source::Review(_) | Source::Comment(_) => Ok(Start::React),
+            Source::Review(_) | Source::Comment(..) => Ok(Start::React),
         }
     }
 
