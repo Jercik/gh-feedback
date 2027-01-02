@@ -174,6 +174,10 @@ fn complete_passes_cross_empty_review_pages_and_keep_drafts_unactionable() -> Re
         wire["reviews"]["records"][1]["backingCommentId"],
         Value::Null
     );
+    assert_eq!(
+        wire["reviews"]["records"][1].get("status"),
+        Some(&Value::Null)
+    );
     assert_eq!(wire["reviews"]["records"][2]["status"], Value::Null);
     assert_eq!(wire["unpublishedInlineComments"][0]["id"], 301);
     assert_eq!(wire["unpublishedInlineComments"][0]["status"], Value::Null);
