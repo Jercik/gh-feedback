@@ -871,7 +871,7 @@ fn start_reports_a_confirmed_reopening_when_eyes_are_rejected() {
     let report = error.to_string();
     assert!(
         report.contains(
-            "Reopened the conversation for #401, but the reaction update did not complete"
+            "Reopened the conversation for #401, but could not confirm the reaction update"
         ) && report.contains("403")
             && report.contains("Check your reactions in Forgejo before retrying."),
         "{report}"

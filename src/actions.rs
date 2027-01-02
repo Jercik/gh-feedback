@@ -466,7 +466,7 @@ impl StatusTransition<'_> {
             }
             let id = self.item.id();
             error.after_write().map_report(|report| anyhow::anyhow!(
-                "Reopened the conversation for #{id}, but the reaction update did not complete: {report:#}\nCheck your reactions in Forgejo before retrying."
+                "Reopened the conversation for #{id}, but could not confirm the reaction update: {report:#}\nCheck your reactions in Forgejo before retrying."
             ))
         })
     }
