@@ -1018,7 +1018,7 @@ fn a_missing_target_on_the_reopen_read_stops_start_before_reactions() {
     let error = actions::run(&fixture(&server), actions::Verb::Start, 401, "", false).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "Stopped before reopening or changing reactions: could not find inline comment #401 while checking its resolution"
+        "Stopped before reopening or changing reactions: could not find inline comment #401"
     );
     writes.assert_calls(0);
     deletes.assert_calls(0);
@@ -1031,7 +1031,7 @@ fn a_missing_target_after_disagreement_reports_the_completed_writes() {
     let error = disagreement_failure(&server);
     assert_eq!(
         error.to_string(),
-        "Warning: Reply posted and status set to disagreed, but the conversation state for this outcome is unconfirmed: could not find inline comment #401 while checking its resolution\nDo not repeat disagree. Run: PR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7\nCheck the conversation only in a stable snapshot (exit 0). Stop and review the original finding in Forgejo. Do not change the conversation unless you can confirm that the target is still the same finding, not a reply or a different claim, and that your status matches your posted reply. Verify which comments belong together, then verify the first comment and who resolved the conversation in Forgejo. Stop if uncertain. A null resolver in the snapshot may mean the server omitted it. Reopen only if you are still the resolver.\nReply URL: https://forge.test/reply"
+        "Warning: Reply posted and status set to disagreed, but the conversation state for this outcome is unconfirmed: could not find inline comment #401\nDo not repeat disagree. Run: PR_FEEDBACK_FORGEJO_API_HOST='forge.test' pr-feedback snapshot --repo owner/repo --pr 7\nCheck the conversation only in a stable snapshot (exit 0). Stop and review the original finding in Forgejo. Do not change the conversation unless you can confirm that the target is still the same finding, not a reply or a different claim, and that your status matches your posted reply. Verify which comments belong together, then verify the first comment and who resolved the conversation in Forgejo. Stop if uncertain. A null resolver in the snapshot may mean the server omitted it. Reopen only if you are still the resolver.\nReply URL: https://forge.test/reply"
     );
 }
 

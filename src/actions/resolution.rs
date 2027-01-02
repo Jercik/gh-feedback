@@ -54,9 +54,10 @@ impl From<Start> for Plan {
 }
 
 fn finding(all: &[Inline], id: u64) -> Result<&Inline> {
-    let target = all.iter().find(|c| c.id == id).ok_or_else(|| {
-        anyhow::anyhow!("could not find inline comment #{id} while checking its resolution")
-    })?;
+    let target = all
+        .iter()
+        .find(|c| c.id == id)
+        .ok_or_else(|| anyhow::anyhow!("could not find inline comment #{id}"))?;
     if target.kind == Kind::Reply {
         bail!(
             "The inline comment #{} is now a reply. Check the finding in Forgejo before retrying.",
