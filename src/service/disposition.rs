@@ -423,6 +423,19 @@ mod tests {
             wrong_repo.to_string(),
             "Error: The finding's review belongs to owner/repo on forge.test, not owner/other on forge.test."
         );
+        let wrong_host = Service::new(
+            "other.test",
+            "owner/repo",
+            server.base_url(),
+            "fixture-capability".into(),
+        )
+        .current(&finding())
+        .err()
+        .unwrap();
+        assert_eq!(
+            wrong_host.to_string(),
+            "Error: The finding's review belongs to owner/repo on forge.test, not owner/repo on other.test."
+        );
         let other = Finding {
             inline_path: Some("src/b.ts".into()),
             ..finding()
