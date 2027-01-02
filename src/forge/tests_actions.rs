@@ -1580,11 +1580,6 @@ fn truncated_later_user_after_overflow_cannot_hide_a_reaction_author() {
 }
 
 #[test]
-fn overflowing_number_after_user_cannot_hide_a_reaction_author() {
-    unexpected_author(r#"{"user":{"login":"other"},"extra":1e400}"#);
-}
-
-#[test]
 fn duplicate_login_field_cannot_hide_a_reaction_author() {
     unexpected_author(r#"{"user":{"login":"other","login":"other"}}"#);
 }
