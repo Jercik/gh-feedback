@@ -71,7 +71,7 @@ fn current_finding<'a>(all: &'a [Inline], original: &Inline) -> Result<&'a Inlin
     let target = finding(all, id)?;
     if target.service_finding != original.service_finding {
         bail!(
-            "The review-service finding on inline comment #{id} changed. Check the original decision and the current comment in Forgejo before retrying."
+            "The review-service finding on inline comment #{id} changed. Stop and compare the current comment in Forgejo with the original finding."
         );
     }
     Ok(target)

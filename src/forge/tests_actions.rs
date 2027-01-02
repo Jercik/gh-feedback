@@ -1035,6 +1035,38 @@ fn a_missing_target_after_disagreement_reports_the_completed_writes() {
     );
 }
 
+#[test]
+fn a_changed_finding_after_disagreement_asks_for_a_comment_comparison() {
+    let server = MockServer::start();
+    prepare(
+        &server,
+        json!([{"id":10,"state":"COMMENT","user":{"id":-2,"login":"forgejo-actions"}}]),
+    );
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v1/repos/owner/repo/issues/comments/401");
+        then.status(204);
+    });
+    let before = json!([{"id":401,"path":"src/a","position":3,"pull_request_review_id":10,"user":{"id":-2,"login":"forgejo-actions"},"body":"Plain comment","resolver":{"login":"maintainer"}}]);
+    let mut after = before.clone();
+    after[0]["body"] = crate::service::finding_body(crate::service::CLAIM_ID).into();
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v1/repos/owner/repo/pulls/7/reviews/10/comments");
+        successive_json(before, after)(then);
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v1/repos/owner/repo/issues/comments/401/reactions");
+        then.json_body(json!([]));
+    });
+    let error = disagreement_failure(&server).to_string();
+    assert!(
+        error.contains("The review-service finding on inline comment #401 changed. Stop and compare the current comment in Forgejo with the original finding.\nDo not repeat disagree."),
+        "{error}"
+    );
+}
+
 fn finding_becomes_reply(server: &MockServer) {
     changing_inline_target(
         server,
