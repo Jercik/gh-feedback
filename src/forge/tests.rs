@@ -1114,3 +1114,13 @@ fn pull_record_rejects_positional_base_array() {
         "expected a pull request base object",
     );
 }
+
+#[test]
+fn a_null_review_is_reported_as_an_unexpected_value() {
+    let server = MockServer::start();
+    get(&server, "repos/owner/repo/pulls/7/reviews/11", Value::Null);
+    assert_eq!(
+        fixture(&server).review(11).unwrap_err().to_string(),
+        "GET repos/owner/repo/pulls/7/reviews/11: invalid type: null, expected a review object"
+    );
+}

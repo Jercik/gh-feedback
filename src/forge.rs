@@ -1045,12 +1045,7 @@ impl Forge {
     }
     pub fn review(&self, id: u64) -> Result<Review> {
         let route = format!("{}/reviews/{id}", self.pull_path());
-        let data = self.api.get(&route)?.data;
-        ensure!(
-            !data.is_null(),
-            "Forgejo GET {route}: missing JSON response"
-        );
-        record(data, &route)
+        record(self.api.get(&route)?.data, &route)
     }
     pub fn published_actions_review(&self, id: u64) -> Result<Review> {
         let review = self.review(id)?;
