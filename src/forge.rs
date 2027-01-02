@@ -202,6 +202,7 @@ struct Api {
     agent: ureq::Agent,
     token: OnceCell<String>,
     viewer: OnceCell<String>,
+    viewer_lookup: fn(&str) -> Result<String>,
     page_size: OnceCell<u64>,
     host: String,
 }
@@ -711,6 +712,7 @@ impl Api {
             agent,
             token: OnceCell::new(),
             viewer: OnceCell::new(),
+            viewer_lookup: tools::viewer,
             page_size: OnceCell::new(),
         }
     }
@@ -718,7 +720,7 @@ impl Api {
         if let Some(viewer) = self.viewer.get() {
             return Ok(viewer);
         }
-        let viewer = tools::viewer(&self.host)?;
+        let viewer = (self.viewer_lookup)(&self.host)?;
         Ok(self.viewer.get_or_init(|| viewer))
     }
     fn token(&self) -> Result<&str> {
@@ -1180,10 +1182,15 @@ pub fn fixture(server: &httpmock::MockServer) -> Forge {
 
 #[cfg(test)]
 pub(crate) fn fixture_at(base: String) -> Forge {
+    fixture_with_viewer(base, |_| Ok("maintainer".into()))
+}
+
+#[cfg(test)]
+fn fixture_with_viewer(base: String, viewer_lookup: fn(&str) -> Result<String>) -> Forge {
     let host = "forge.test".to_owned();
     let mut api = Api::new(host.clone());
     api.base = base;
-    api.viewer.set("maintainer".into()).unwrap();
+    api.viewer_lookup = viewer_lookup;
     api.token.set("fixture".into()).unwrap();
     Forge {
         api,
