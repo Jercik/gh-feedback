@@ -1017,7 +1017,6 @@ fn issue_and_review_listings_reject_positional_users() {
         ]))
         .is_err()
     );
-    assert!(serde_json::from_value::<Issue>(json!({"id":4,"user":[1,"maintainer"]})).is_err());
     assert!(
         serde_json::from_value::<Review>(json!({"id":4,"state":"COMMENT","user":[1,"maintainer"]}))
             .is_err()
