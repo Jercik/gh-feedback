@@ -1089,6 +1089,10 @@ fn ack_restores_reactions_when_a_finding_becomes_a_reply() {
             .contains("inline comment #401 is now a reply"),
         "{error:#}"
     );
+    assert!(
+        !error.to_string().contains("may already have resolved"),
+        "{error:#}"
+    );
     add.assert();
     remove.assert();
 }

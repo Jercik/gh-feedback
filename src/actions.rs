@@ -400,15 +400,17 @@ impl StatusTransition<'_> {
     fn acknowledge(&self) -> Result<()> {
         let change = self.reaction_change(Status::Acknowledged)?;
         let result = change.apply().and_then(|()| {
-            self.complete(Completion::Settle).map_err(|error| {
-                error
-                    .with_failure_guidance(|| {
+            self.complete(Completion::Settle)
+                .map_err(|error| match error {
+                    UpdateError::Failed(_) => error.with_failure_guidance(|| {
                         self.item
                             .recovery(recovery::snapshot(self.forge))
                             .ack_failure()
-                    })
-                    .after_write()
-            })
+                    }),
+                    UpdateError::Unchanged(_) | UpdateError::AccountMismatch(_) => {
+                        error.after_write()
+                    }
+                })
         });
         match result {
             Ok(()) => Ok(()),
