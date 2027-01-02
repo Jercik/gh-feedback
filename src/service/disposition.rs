@@ -465,7 +465,7 @@ mod tests {
                 "next_after": "next"
             }));
         });
-        let replacement = server.mock(|when, then| {
+        let second_page = server.mock(|when, then| {
             when.method(GET)
                 .path("/v1/reviews/R/claims")
                 .query_param("after", "next");
@@ -491,7 +491,7 @@ mod tests {
             panic!("expected recorded disposition")
         };
         write.assert_calls(1);
-        replacement.assert_calls(1);
+        second_page.assert_calls(1);
         assert_eq!(receipt.id(), "D1");
         assert_eq!(
             error.to_string(),
