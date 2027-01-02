@@ -452,7 +452,8 @@ mod tests {
             }}));
         });
         server.mock(|when, then| {
-            when.path("/v1/reviews/R/claims")
+            when.method(GET)
+                .path("/v1/reviews/R/claims")
                 .query_param_missing("after");
             then.json_body(json!({
                 "items": [{
