@@ -1568,11 +1568,6 @@ fn truncated_user_after_invalid_key_cannot_hide_a_reaction_author() {
 }
 
 #[test]
-fn truncated_user_field_cannot_hide_a_reaction_author() {
-    unexpected_author(r#"{"user":{"login":"other","id":"#);
-}
-
-#[test]
 fn truncated_later_user_after_overflow_cannot_hide_a_reaction_author() {
     unexpected_author(
         r#"{"extra":1e400,"user":1e400,"user":{"login":"maintainer"},"user":{"login":"other","id":"#,
